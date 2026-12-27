@@ -3422,9 +3422,16 @@ static void voice_line(const char *line)
         { "Viajante! Que bom ver um rosto novo em Pedrafria.", SFX_VOZ_BJORN1 },
         { "Você ouviu o povo. Ajude-nos com os lobos, e eu lhe pago bem.", SFX_VOZ_BJORN2 },
     };
+    static int last_sfx = -1;
+    static float last_t = -100.0f;
     int i;
     if (!line) return;
-    for (i = 0; i < 6; i++) if (!strcmp(line, v[i].txt)) { audio_sfx(v[i].sfx, 100, 0); return; }
+    for (i = 0; i < 6; i++) if (!strcmp(line, v[i].txt)) {
+        if (v[i].sfx == last_sfx && gtime - last_t < 7.0f) return;  /* nao redispara a mesma fala */
+        last_sfx = v[i].sfx; last_t = gtime;
+        audio_voice(v[i].sfx);
+        return;
+    }
 }
 static void talk_begin(const char *line)
 {
@@ -4093,7 +4100,7 @@ static void cutscene_update(unsigned pressed, float dt)
         static const int vs[6] = { SFX_VOZ_SVEN, SFX_VOZ_ASTRID, SFX_VOZ_TORVALD, SFX_VOZ_HELGA, SFX_VOZ_BJORN1, SFX_VOZ_BJORN2 };
         int vi;
         for (vi = 0; vi < 6; vi++)
-            if (cut_t < vt[vi] && cut_t + dt >= vt[vi]) audio_sfx(vs[vi], 100, 0);
+            if (cut_t < vt[vi] && cut_t + dt >= vt[vi]) audio_voice(vs[vi]);
     }
     cut_t += dt;
     if (cut_t >= CUT_LEN) { cutscene_end(); return; }

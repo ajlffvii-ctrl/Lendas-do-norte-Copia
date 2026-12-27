@@ -126,6 +126,14 @@ void audio_sfx(int id, int vol, int pan)
     if (ch >= 0) audsrv_adpcm_set_volume_and_pan(ch, vol, pan);
 }
 
+void audio_voice(int id)
+{
+    int ch;
+    if (!ok || id < 0 || id >= SFX_COUNT || !sfx_loaded[id]) return;
+    ch = audsrv_ch_play_adpcm(23, &sfx[id]);   /* canal fixo: nao sobrepoe vozes */
+    if (ch >= 0) audsrv_adpcm_set_volume_and_pan(ch, 100, 0);
+}
+
 void audio_music(int mus) { if (mus >= -1 && mus < MUS_COUNT) want_mus = mus; }
 
 void audio_music_volume(int vol) { music_vol = vol < 0 ? 0 : vol > 100 ? 100 : vol; }
