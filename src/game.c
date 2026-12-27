@@ -154,6 +154,7 @@ typedef struct {
 } Particle;
 
 #define MAX_EN 112
+#define CORPSE_T 12.0f          /* corpo morto deitado no chao antes de sumir (sem afundar); so depois renasce */
 #define NIGHT_DRAUGR 6      /* no maximo, quantos draugr da noite andam ao mesmo tempo */
 #define MAX_FB 6
 #define MAX_AR 24
@@ -2937,6 +2938,28 @@ static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float s
     } else if (!e->foe) { e->orbit_t = 0.5f + ernd() * 0.6f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
 }
 
+/* fade do corpo morto: nos ultimos 2 s ele dissolve para a cor da neblina (tinta que a VU1 e o EE ja
+   aplicam; nao ha alfa por personagem no motor) e solta fumaca, para nao sumir de uma vez aos CORPSE_T */
+#define CORPSE_FADE 2.0f
+static float corpse_fade(const Enemy *e)
+{
+    float t;
+    if (e->alive || e->dead_t <= CORPSE_T - CORPSE_FADE) return 0.0f;
+    t = clampf((e->dead_t - (CORPSE_T - CORPSE_FADE)) / CORPSE_FADE, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);   /* suave nas pontas */
+}
+
+/* fumaca do corpo dissolvendo; chamar depois de dead_t += dt (prev = valor antes) */
+static void corpse_fx(Enemy *e, float prev, float dt)
+{
+    if (e->dead_t <= CORPSE_T - CORPSE_FADE || dist2d(pl.x, pl.z, e->x, e->z) > 45.0f) return;
+    if (prev <= CORPSE_T && e->dead_t > CORPSE_T) {          /* sumiu: baforada final cobre o corte */
+        int k;
+        for (k = 0; k < 8; k++) fx_smoke(v3(e->x, e->y + 0.35f, e->z), 1.6f, 100);
+    } else if (fxr() < dt * (4.0f + 14.0f * corpse_fade(e)))
+        fx_smoke(v3(e->x, e->y + 0.3f, e->z), 1.3f, 90);
+}
+
 static void update_enemies(float dt)
 {
     int i, j, atacando = 0;
@@ -2963,14 +2986,16 @@ static void update_enemies(float dt)
             body_slide(&e->x, &e->z, &e->vx, &e->vz, 0.4f, dt);
             e->y = world_height(e->x, e->z);
         }
-        if (!e->alive && (e->fl & EF_NIGHT)) { e->dead_t += dt; continue; }   /* volta pelo night_draugr() */
-        if (!e->alive && (e->fl & EF_CEM)) { e->dead_t += dt; continue; }     /* cemetery_update() */
+        if (!e->alive && (e->fl & EF_NIGHT)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }   /* volta pelo night_draugr() */
+        if (!e->alive && (e->fl & EF_CEM)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }     /* cemetery_update() */
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
             if (dist2d(pl.x, pl.z, e->x, e->z) < 10.0f && state == ST_PLAY) { e->fl &= ~EF_SLEEP; rise_start(e, 1.2f); }
             continue;
         }
         if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & EF_HOME))) {
+            float pv = e->dead_t;
             e->dead_t += dt;
+            corpse_fx(e, pv, dt);
             e->home_t -= dt;
             if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
                 e->x = e->homex; e->z = e->homez; e->y = world_height(e->x, e->z);
@@ -2985,9 +3010,11 @@ static void update_enemies(float dt)
         }
         if (e->leap > 0.0f) { leap_step(e, dt); continue; }
         if (!e->alive) {
+            float pv = e->dead_t;
             e->dead_t += dt;
+            corpse_fx(e, pv, dt);
             { float noite = night_k();
-            if (!e->boss && !e->qtag && e->dead_t > (e->type == EN_DRAUGR ? 4.0f - 3.0f * noite : 4.0f)) {
+            if (!e->boss && !e->qtag && e->dead_t > CORPSE_T + (e->type == EN_DRAUGR ? 4.0f - 3.0f * noite : 4.0f)) {
                 float x = 85.0f + rnd() * 854.0f, z = 85.0f + rnd() * 854.0f;   /* longe da cordilheira */
                 if (dist2d(x, z, VILLAGE_X, VILLAGE_Z) > 35.0f && dist2d(x, z, pl.x, pl.z) > 60.0f && dist2d(x, z, CEM_X, CEM_Z) > 40.0f) {
                     e->x = x; e->z = z;
@@ -3172,7 +3199,7 @@ static void night_draugr(float dt)
                 fx_burst(v3(e->x, e->y + 1.0f, e->z));
                 fx_smoke(v3(e->x, e->y + 1.2f, e->z), 1.2f, 90);
             }
-            e->alive = 0; e->dead_t = 2.0f; e->aggro = 0; e->rise = 0.0f;
+            e->alive = 0; e->dead_t = 999.0f; e->aggro = 0; e->rise = 0.0f;   /* amanheceu: some na fumaca, nao e corpo morto */
             skin_play(&e->sa, CLIP_DEATH, 1, 1.4f);
             if (lock_t == i) lock_t = -1;
             continue;
@@ -3188,7 +3215,7 @@ static void night_draugr(float dt)
         Enemy *e = &en[i];
         float a, r, x, z, h;
         int v, ok = 1;
-        if (!(e->fl & EF_NIGHT) || e->alive || e->dead_t < 4.0f) continue;
+        if (!(e->fl & EF_NIGHT) || e->alive || e->dead_t < CORPSE_T) continue;
         /* mais da metade das vezes na frente da camera, para o jogador ver o morto saindo da terra */
         a = ernd() < 0.6f ? cam_yaw + (ernd() - 0.5f) * 2.4f : ernd() * 6.2831853f;
         r = 22.0f + ernd() * 14.0f;
@@ -3865,7 +3892,7 @@ static int bandits_stream(int can_build)
     for (k = 0; k < 3; k++) {
         float best = 1e9f;
         for (i = 0; i < n_en; i++)
-            if (en[i].type == EN_BANDIT && en[i].look == k && (en[i].alive || en[i].dead_t < 3.5f)) {
+            if (en[i].type == EN_BANDIT && en[i].look == k && (en[i].alive || en[i].dead_t < CORPSE_T)) {
                 float d = dist2d(pl.x, pl.z, en[i].x, en[i].z);
                 if (d < best) best = d;
             }
@@ -3912,7 +3939,7 @@ static int deads_stream(int can_build)
     for (k = 0; k < 4; k++) {
         float best = 1e9f;
         for (i = 0; i < n_en; i++)
-            if (en[i].type == EN_DRAUGR && dead_look(i) == k && (en[i].alive || en[i].dead_t < 3.5f || (en[i].fl & EF_SLEEP) ||
+            if (en[i].type == EN_DRAUGR && dead_look(i) == k && (en[i].alive || en[i].dead_t < CORPSE_T || (en[i].fl & EF_SLEEP) ||
                                                                  ((en[i].fl & EF_CEM) && en[i].cem == CEM_BURIED && !(en[i].boss && boss_dead)))) {
                 float d = dist2d(pl.x, pl.z, en[i].x, en[i].z);
                 if (d < best) best = d;
@@ -4396,7 +4423,7 @@ static void update_cloth(float dt)
         Enemy *e = &en[i];
         float sc = e->boss ? 1.3f : 1.0f;
         if (e->type != EN_DRAUGR) continue;
-        if ((!e->alive && e->dead_t > 3.5f) || dist2d(pl.x, pl.z, e->x, e->z) > 40.0f) { cloth_reset(&e->cloth); continue; }
+        if ((!e->alive && e->dead_t > CORPSE_T) || dist2d(pl.x, pl.z, e->x, e->z) > 40.0f) { cloth_reset(&e->cloth); continue; }
         skin_anchors(&skin_draugr, &e->sa, v3(e->x, e->y, e->z), e->yaw, sc, anc);
         cloth_update(&e->cloth, anc, e->yaw, sc, dt, gtime + (float)i);
     }
@@ -5033,14 +5060,17 @@ static void draw_enemy(int i)
     const Enemy *e = &en[i];
     V3 o = v3(e->x, e->y, e->z);
     float sc = e->boss ? 1.3f : 1.0f;
+    float fade = corpse_fade(e);            /* 0 = corpo inteiro; 1 = dissolvido na neblina */
+    Col fog = r_fog_color();
+    o.y -= 0.12f * fade * fade;             /* baixa so 12 cm dissolvendo (nao e o afundamento antigo) */
     if (!e->alive) {
-        if (e->dead_t > 3.5f) return;
-        if (e->dead_t > 2.0f) o.y -= (e->dead_t - 2.0f) * 0.8f;
+        if (e->dead_t > CORPSE_T) return;   /* corpo fica deitado ate sumir, sem afundar */
     }
     if (dist2d(pl.x, pl.z, e->x, e->z) > 70.0f) return;
     if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), e->boss ? 2.2f : e->type == EN_BEAR ? 2.2f : 1.5f) || cam_in_body(o, sc)) return;
     if (e->type == EN_BEAR) {
-        if (e->aggro && e->alive) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(70, 40, 30), 0.22f, SKIN_ALL_PARTS, 0);
+        if (fade > 0.0f) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, fog, fade, SKIN_ALL_PARTS, 0);
+        else if (e->aggro && e->alive) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(70, 40, 30), 0.22f, SKIN_ALL_PARTS, 0);
         else skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(0, 0, 0), 0.0f, SKIN_ALL_PARTS, 0);
         return;
     }
@@ -5062,8 +5092,8 @@ static void draw_enemy(int i)
                 arco_pose(bm_, &e->sa, &p);
                 adaga = e->alive && e->aggro && e->bow_k < 0.3f;
             }
-            skin_draw_variant_hide(bandit_var[e->look], &e->sa, o, e->yaw, 1.0f, hide);
-            if (r_view_dist(o) < 28.0f) {
+            skin_draw_variant_hide_tint(bandit_var[e->look], &e->sa, o, e->yaw, 1.0f, hide, fog, fade);
+            if (fade < 0.6f && r_view_dist(o) < 28.0f) {
                 if (e->look == 1) {
                     if (adaga) draw_dagger(bm_, &e->sa, o, e->yaw, 0);
                 } else {
@@ -5075,12 +5105,13 @@ static void draw_enemy(int i)
         return;
     }
     if (e->type == EN_WOLF) {
-        if (e->aggro && e->alive) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, col(58, 54, 50), 0.25f, SKIN_ALL_PARTS, 0);
+        if (fade > 0.0f) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, fog, fade, SKIN_ALL_PARTS, 0);
+        else if (e->aggro && e->alive) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, col(58, 54, 50), 0.25f, SKIN_ALL_PARTS, 0);
         else skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, col(0, 0, 0), 0.0f, SKIN_ALL_PARTS, 0);
         return;
     }
     if (!skin_variant_ready(dead_var[dead_look(i)])) return;
-    skin_draw_variant(dead_var[dead_look(i)], &e->sa, o, e->yaw, sc);
+    skin_draw_variant_tint(dead_var[dead_look(i)], &e->sa, o, e->yaw, sc, fog, fade);
     {   /* a noite os olhos brilham (azul gelado); os do Senhor Draugr, sempre */
         float nk = e->boss && night_k() < 0.7f ? 0.7f : night_k();
         if (nk > 0.3f && e->alive && r_view_dist(o) < 34.0f) {
@@ -5093,7 +5124,7 @@ static void draw_enemy(int i)
             }
         }
     }
-    if (CAPES) cloth_draw(&e->cloth, col(0, 0, 0), 0.0f);
+    if (CAPES) cloth_draw(&e->cloth, fog, fade);
 }
 
 static void draw_enemies(void)
@@ -5101,7 +5132,7 @@ static void draw_enemies(void)
     int i;
     for (i = 0; i < n_en; i++) {
         int lit = 0;
-        if (en[i].alive || en[i].dead_t <= 3.5f) lit = r_firelight_begin(v3(en[i].x, en[i].y + 0.9f, en[i].z), 0.6f);
+        if (en[i].alive || en[i].dead_t <= CORPSE_T) lit = r_firelight_begin(v3(en[i].x, en[i].y + 0.9f, en[i].z), 0.6f);
         draw_enemy(i);
         if (lit) r_firelight_end();
     }
