@@ -4,6 +4,8 @@
 20 none 0 0 0 0
 2 START 0 0 0 0
 20 none 0 0 0 0
+2 START 0 0 0 0
+20 none 0 0 0 0
 @tp 519 514 1.57
 4 none 0 0 0 0
 2 SQUARE 0 0 0 0

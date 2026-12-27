@@ -803,12 +803,7 @@ static void update_create(const Input *in, unsigned pressed, float dt)
     gira_heroi(in, dt);
     cria_k = clampf(cria_k + (create_row >= CR_CABELO && create_row <= CR_OLHOS ? dt : -dt) / 0.55f, 0.0f, 1.0f);
     if ((pressed & BTN_START) || ((pressed & BTN_CROSS) && create_row == CR_COMECAR)) {
-        state = ST_PLAY;
-        pl.yaw = 0.0f;
-        cam_yaw = 0.0f;
-        cam_pitch = 0.2f;
-        notice_show("PEDRAFRIA");
-        cur_place = 0;
+        cutscene_start();   /* chegada a vila; START/X pula */
     } else if (pressed & BTN_CROSS) create_row += create_row == CR_CABELO && hero_sex ? 2 : 1;
 }
 

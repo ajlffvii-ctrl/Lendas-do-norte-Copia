@@ -8,6 +8,7 @@
 #include "render.h"
 #include "tex.h"
 #include "world.h"
+#include "road.h"
 #include "ui.h"
 #include "models.h"
 #include "skin.h"
@@ -33,7 +34,7 @@ static unsigned int prof_t;
 /* tipos                                                               */
 /* ------------------------------------------------------------------ */
 
-enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP };
+enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP, ST_CUT };
 enum { EN_WOLF, EN_DRAUGR, EN_BEAR, EN_BANDIT };
 /* o que muda de um tipo de inimigo para outro (o chefe e os niveis por regiao ajustam por cima) */
 typedef struct {
@@ -189,6 +190,7 @@ static float g_dt = 1.0f / 30.0f;   /* duracao do ultimo quadro (para o desenho)
 static Particle pt[MAX_PT];
 
 static int state;
+static float cut_t;   /* cutscene de chegada: tempo decorrido (s) */
 static float gtime;
 static float cam_yaw, cam_pitch, cam_dist, cam_dist_now = 3.4f;
 static float shake_t;   /* tremida leve da tela quando o jogador apanha */
@@ -943,8 +945,9 @@ static void talk_npc(void)
     case 0:
         dlg_lines[0] = "Viajante! Que bom ver um rosto novo em Pedrafria.";
         dlg_lines[1] = "Lobos famintos descem da floresta e atacam nossos rebanhos.";
-        dlg_lines[2] = "Cace três deles e eu lhe pago bem. Eles rondam a mata a leste da vila.";
-        dlg_n = 3; dialog_start(1);
+        dlg_lines[2] = "Você ouviu o povo. Ajude-nos com os lobos, e eu lhe pago bem.";
+        dlg_lines[3] = "Cace três deles. Eles rondam a mata a leste da vila.";
+        dlg_n = 4; dialog_start(1);
         break;
     case 1:
         sprintf(line, "Ainda ouço os uivos... Faltam %d lobos. Procure na mata a leste.", 3 - wolves_killed);
@@ -3409,8 +3412,23 @@ static int npc_blinking(void)
 }
 
 /* fala de dialogo: o tempo de boca mexendo vem do tamanho do texto */
+static void voice_line(const char *line)
+{
+    static const struct { const char *txt; int sfx; } v[] = {
+        { "Os lobos levaram mais duas ovelhas esta noite. Assim não dá para viver.", SFX_VOZ_SVEN },
+        { "E não são só os lobos... dizem que os mortos andam no cemitério de Valdrun.", SFX_VOZ_ASTRID },
+        { "Eu vigio a estrada toda noite. Os uivos estão cada vez mais perto da vila.", SFX_VOZ_TORVALD },
+        { "Se ninguém fizer nada, Pedrafria vai ficar vazia antes do inverno.", SFX_VOZ_HELGA },
+        { "Viajante! Que bom ver um rosto novo em Pedrafria.", SFX_VOZ_BJORN1 },
+        { "Você ouviu o povo. Ajude-nos com os lobos, e eu lhe pago bem.", SFX_VOZ_BJORN2 },
+    };
+    int i;
+    if (!line) return;
+    for (i = 0; i < 6; i++) if (!strcmp(line, v[i].txt)) { audio_sfx(v[i].sfx, 100, 0); return; }
+}
 static void talk_begin(const char *line)
 {
+    voice_line(line);
     float t = line ? (float)strlen(line) * 0.05f : 1.0f;
     if (t < 1.0f) t = 1.0f;
     if (t > 5.0f) t = 5.0f;
@@ -4027,6 +4045,175 @@ static void draw_villager(int i)
     if (lit) r_firelight_end();
 }
 
+
+/* ---------- cutscene de chegada a Pedrafria (~60 s, herói calado) ---------- */
+#define CUT_LEN 60.0f
+/* moradores em roda perto do poço durante a cena: Sven, Astrid, Torvald, Helga */
+static const float cut_vil_pos[4][2] = {
+    { VILLAGE_X - 2.2f, VILLAGE_Z - 3.2f }, { VILLAGE_X + 0.6f, VILLAGE_Z - 4.2f },
+    { VILLAGE_X + 3.0f, VILLAGE_Z - 2.6f }, { VILLAGE_X - 4.6f, VILLAGE_Z - 1.4f }
+};
+static const int cut_vil_idx[4] = { 3, 4, 5, 2 };
+static int cut_speaker(void)   /* índice em vil[] de quem fala agora, -1 = Bjorn, -2 = ninguém */
+{
+    if (cut_t < 20.0f) return -2;
+    if (cut_t < 26.0f) return 3;
+    if (cut_t < 32.0f) return 4;
+    if (cut_t < 38.0f) return 5;
+    if (cut_t < 44.0f) return 2;
+    if (cut_t < 59.0f) return -1;
+    return -2;
+}
+static void cutscene_start(void)
+{
+    float dx, dz;
+    cut_t = 0.0f;
+    state = ST_CUT;
+    road_at(0, 40.0f, &pl.x, &pl.z, &dx, &dz);   /* herói vem pela estrada do norte */
+    pl.y = world_height(pl.x, pl.z);
+    pl.yaw = atan2f(-dx, -dz); pl.move = 0.0f; pl.drawn = 0;
+    npc_x = VILLAGE_X - 1.0f; npc_z = VILLAGE_Z + 3.5f; npc_yaw = PI_F;
+}
+static void cutscene_end(void)
+{
+    state = ST_PLAY;
+    pl.x = VILLAGE_X - 5.0f; pl.z = VILLAGE_Z - 8.0f; pl.y = world_height(pl.x, pl.z);
+    pl.yaw = 0.0f; pl.move = 0.0f;
+    npc_x = VILLAGE_X - 1.0f; npc_z = VILLAGE_Z + 3.5f; npc_yaw = PI_F;
+    cam_yaw = 0.0f; cam_pitch = 0.2f;
+    notice_show("PEDRAFRIA");
+    cur_place = 0;
+}
+static void cutscene_update(unsigned pressed, float dt)
+{
+    int i, sp;
+    if (pressed & (BTN_START | BTN_CROSS)) { cutscene_end(); return; }
+    {
+        static const float vt[6] = { 20.0f, 26.0f, 32.0f, 38.0f, 49.0f, 54.0f };
+        static const int vs[6] = { SFX_VOZ_SVEN, SFX_VOZ_ASTRID, SFX_VOZ_TORVALD, SFX_VOZ_HELGA, SFX_VOZ_BJORN1, SFX_VOZ_BJORN2 };
+        int vi;
+        for (vi = 0; vi < 6; vi++)
+            if (cut_t < vt[vi] && cut_t + dt >= vt[vi]) audio_sfx(vs[vi], 100, 0);
+    }
+    cut_t += dt;
+    if (cut_t >= CUT_LEN) { cutscene_end(); return; }
+    /* herói vem pela estrada (0-16 s), entra na vila e para para ouvir (16-20 s) */
+    if (cut_t < 16.0f) {
+        float s = 40.0f - cut_t * 2.25f, dx, dz;
+        road_at(0, s, &pl.x, &pl.z, &dx, &dz);
+        pl.yaw = atan2f(-dx, -dz); pl.move = 0.85f;
+    } else if (cut_t < 20.0f) {
+        float tx = VILLAGE_X - 5.0f, tz = VILLAGE_Z - 8.0f;
+        float dx = tx - pl.x, dz = tz - pl.z, d = sqrtf(dx * dx + dz * dz);
+        if (d > 0.1f) {
+            pl.yaw = atan2f(dx, dz);
+            pl.x += dx / d * 1.6f * dt; pl.z += dz / d * 1.6f * dt; pl.move = 0.7f;
+        } else pl.move = 0.0f;
+    } else {
+        pl.move = 0.0f;
+        pl.yaw = turn_to(pl.yaw, atan2f(npc_x - pl.x, npc_z - pl.z), 2.0f * dt);
+    }
+    pl.y = world_height(pl.x, pl.z);
+    /* Bjorn vem ao encontro do herói (44-49 s) e fala com ele até o fim */
+    if (cut_t > 44.0f && cut_t < 49.0f) {
+        float tx = pl.x - 0.8f, tz = pl.z + 2.2f;
+        float dx = tx - npc_x, dz = tz - npc_z, d = sqrtf(dx * dx + dz * dz);
+        if (d > 0.15f) {
+            npc_yaw = atan2f(dx, dz);
+            npc_x += dx / d * 1.5f * dt; npc_z += dz / d * 1.5f * dt;
+            skin_play_sync(&npc_sa, &skin_hero_m, CLIP_WALK, 0.95f);
+        }
+    } else if (cut_t >= 49.0f) {
+        npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 3.0f * dt);
+        npc_talk_t = 0.25f;
+    }
+    villagers_update(dt);
+    /* moradores parados em roda discutindo; quem fala gesticula e mexe a boca */
+    sp = cut_speaker();
+    for (i = 0; i < 4; i++) {
+        Villager *v = &vil[cut_vil_idx[i]];
+        v->x = cut_vil_pos[i][0]; v->z = cut_vil_pos[i][1];
+        v->yaw = atan2f(VILLAGE_X - 1.0f - v->x, VILLAGE_Z - 3.0f - v->z);
+        v->arrived = 1; v->wait_t = 999.0f; v->greet_t = 0.0f;
+        if (cut_vil_idx[i] == sp) { v->talk_t = 0.25f; skin_play(&v->sa, CLIP_CHAT, 0, 1.0f); }
+        else skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
+        skin_update(&v->sa, vil_model(v), dt);
+        mouth_step(&v->talk_t, &v->mouth_t, &v->mouth_tg, &v->sa.jaw, cut_vil_idx[i] == sp, dt);
+    }
+    update_projectiles(dt);
+}
+/* legenda atual: quem fala e o texto (herói nunca fala) */
+static const char *cut_who(void)
+{
+    switch (cut_speaker()) {
+    case 3: return "SVEN";
+    case 4: return "ASTRID";
+    case 5: return "TORVALD";
+    case 2: return "HELGA";
+    case -1: return cut_t >= 49.0f ? "BJORN" : 0;
+    default: return 0;
+    }
+}
+static const char *cut_line(void)
+{
+    if (cut_t < 20.0f) return 0;
+    if (cut_t < 26.0f) return "Os lobos levaram mais duas ovelhas esta noite. Assim não dá para viver.";
+    if (cut_t < 32.0f) return "E não são só os lobos... dizem que os mortos andam no cemitério de Valdrun.";
+    if (cut_t < 38.0f) return "Eu vigio a estrada toda noite. Os uivos estão cada vez mais perto da vila.";
+    if (cut_t < 44.0f) return "Se ninguém fizer nada, Pedrafria vai ficar vazia antes do inverno.";
+    if (cut_t < 49.0f) return 0;
+    if (cut_t < 54.0f) return "Viajante! Que bom ver um rosto novo em Pedrafria.";
+    if (cut_t < 59.0f) return "Você ouviu o povo. Ajude-nos com os lobos, e eu lhe pago bem.";
+    return 0;
+}
+/* câmera por planos: estrada, close no herói, close em quem fala, Bjorn; sem afastar no fim */
+static void cut_close(Camera *cam, float x, float z, float yaw, float dist, float side)
+{
+    float gy = world_height(x, z);
+    V3 look = v3(x, gy + 1.52f, z);
+    V3 pos = v3(x + sinf(yaw) * dist + cosf(yaw) * side, gy + 1.60f,
+                z + cosf(yaw) * dist - sinf(yaw) * side);
+    V3 d = v3sub(look, pos);
+    cam->pos = pos;
+    cam->yaw = atan2f(d.x, d.z);
+    cam->pitch = -asinf(clampf(d.y / (v3len(d) + 1e-6f), -1.0f, 1.0f));
+}
+static void cutscene_camera(Camera *cam)
+{
+    float t = cut_t, gy;
+    V3 look, pos, d;
+    int sp = cut_speaker();
+    if (t < 10.0f) {            /* herói vindo pela estrada, vila ao fundo */
+        gy = pl.y;
+        look = v3(pl.x, gy + 1.2f, pl.z);
+        pos = v3(pl.x - sinf(pl.yaw) * 7.0f + cosf(pl.yaw) * 4.5f, gy + 2.6f,
+                 pl.z - cosf(pl.yaw) * 7.0f - sinf(pl.yaw) * 4.5f);
+    } else if (t < 16.0f) {     /* câmera na estrada vendo o herói passar em direção à vila */
+        float rx, rz, dx, dz;
+        road_at(0, 10.0f, &rx, &rz, &dx, &dz);
+        gy = world_height(rx, rz);
+        look = v3(pl.x, pl.y + 1.2f, pl.z);
+        pos = v3(rx + 3.2f, gy + 1.9f, rz - 1.0f);
+    } else if (t < 20.0f) {     /* close no rosto do herói entrando na vila */
+        cut_close(cam, pl.x, pl.z, pl.yaw, 1.25f, 0.45f);
+        return;
+    } else if (sp >= 0) {       /* close no rosto do morador que está falando */
+        cut_close(cam, vil[sp].x, vil[sp].z, vil[sp].yaw, 1.35f, 0.40f);
+        return;
+    } else if (t < 49.0f) {     /* Bjorn vindo ao encontro do herói */
+        gy = world_height(npc_x, npc_z);
+        look = v3(npc_x, gy + 1.35f, npc_z);
+        pos = v3(npc_x - 2.8f, gy + 1.8f, npc_z - 2.4f);
+    } else {                    /* close no Bjorn falando; fica assim até o jogo começar */
+        cut_close(cam, npc_x, npc_z, npc_yaw, 1.35f, -0.55f);
+        return;
+    }
+    d = v3sub(look, pos);
+    cam->pos = pos;
+    cam->yaw = atan2f(d.x, d.z);
+    cam->pitch = -asinf(clampf(d.y / (v3len(d) + 1e-6f), -1.0f, 1.0f));
+}
+
 /* a camera entrou no corpo de alguem que passou por ela? Ele some enquanto isso, em vez de tapar a tela por dentro */
 static int cam_in_body(V3 o, float s)
 {
@@ -4279,7 +4466,8 @@ static void talk_villager(int i)
         dlg_n = 1;
         break;
     case 2:   /* Helga */
-        dlg_lines[0] = "Bem-vindo à Taverna do Javali Dourado! Hidromel, ensopado e cama quente.";
+        dlg_lines[0] = k % 2 ? "Se ninguém fizer nada, Pedrafria vai ficar vazia antes do inverno."
+                             : "Bem-vindo à Taverna do Javali Dourado! Hidromel, ensopado e cama quente.";
         if (k % 3 == 1 && !chests[1].opened)
             dlg_lines[1] = "Ouvi de um caçador que há um baú escondido perto do lago, a sudeste.";
         else if (k % 3 == 2) dlg_lines[1] = "Bjorn bebe aqui toda noite. Diz que já viu um draugr de perto... duvido!";
@@ -4288,7 +4476,8 @@ static void talk_villager(int i)
         dlg_n = 2;
         break;
     case 3:   /* Sven */
-        if (quest < 2) dlg_lines[0] = "Os lobos levaram duas ovelhas minhas. Se Bjorn pediu ajuda, é sério.";
+        if (quest < 2) dlg_lines[0] = k % 2 ? "Os lobos levaram duas ovelhas minhas. Se Bjorn pediu ajuda, é sério."
+                                            : "Os lobos levaram mais duas ovelhas esta noite. Assim não dá para viver.";
         else dlg_lines[0] = k % 2 ? "Esta terra é dura, mas é nossa. A cevada foi boa este ano."
                                   : "Desde que você caçou aqueles lobos, minhas ovelhas dormem em paz.";
         dlg_n = 1;
@@ -4296,14 +4485,16 @@ static void talk_villager(int i)
     case 4:   /* Astrid */
         if (quest >= 3 && quest < 5)
             dlg_lines[0] = "Minha avó dizia que o amuleto de Valdrun mantinha os mortos dormindo.";
-        else dlg_lines[0] = k % 2 ? "Já provou o ensopado da Helga? É o melhor de todo o norte."
-                                  : "Bjorn é o mais velho da vila. Ele lembra até dos tempos de Valdrun.";
+        else dlg_lines[0] = k % 3 == 0 ? "E não são só os lobos... dizem que os mortos andam no cemitério de Valdrun."
+                            : k % 3 == 1 ? "Já provou o ensopado da Helga? É o melhor de todo o norte."
+                                         : "Bjorn é o mais velho da vila. Ele lembra até dos tempos de Valdrun.";
         dlg_n = 1;
         break;
     default:  /* Torvald */
         if (quest >= 5) dlg_lines[0] = "Os mortos voltaram a dormir. Pedrafria lhe deve muito.";
-        else dlg_lines[0] = k % 2 ? "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."
-                                  : "Fique atento, viajante. Eu vigio a estrada e a mata.";
+        else dlg_lines[0] = k % 3 == 0 ? "Eu vigio a estrada toda noite. Os uivos estão cada vez mais perto da vila."
+                            : k % 3 == 1 ? "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."
+                                         : "Fique atento, viajante. Eu vigio a estrada e a mata.";
         dlg_n = 1;
         break;
     }
@@ -4360,6 +4551,10 @@ static void animate(float dt)
         else skin_play(&pl_sa, CLIP_FALL, 0, 1.0f);
     } else if (pl.land_t > 0.0f && pl.move < 0.3f) {
         if (pl_sa.clip != CLIP_LAND) skin_play(&pl_sa, CLIP_LAND, 1, 2.2f);
+    } else if (state == ST_CUT && cut_t >= 57.0f) {
+        skin_play(&pl_sa, CLIP_YES, 0, 0.8f);   /* heroi calado acena aceitando */
+    } else if (state == ST_CUT && pl.move > 0.15f) {
+        skin_play_sync(&pl_sa, hero_model(), CLIP_WALK, 0.85f);
     } else if (pl.move > 0.15f && state == ST_PLAY && !(lock_t >= 0 && en[lock_t].alive && !pl.sprinting)) {
         int bw = bow_hand();                         /* com o arco na mao: mesmas pernas, a mao esquerda leva o arco */
         if (pl.sprinting) skin_play_sync(&pl_sa, hero_model(), bw ? CLIP_BW_SPRINT : CLIP_SPRINT, 1.0f);
@@ -4410,7 +4605,8 @@ static void animate(float dt)
         }
         npc_near = near_now;
         if (npc_greet_t > 0.0f) npc_greet_t -= dt;
-        else skin_play(&npc_sa, state == ST_DIALOG && dlg_who < 0 ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
+        else if (!(state == ST_CUT && cut_t > 44.0f && cut_t < 49.0f))
+            skin_play(&npc_sa, (state == ST_DIALOG && dlg_who < 0) || (state == ST_CUT && cut_t >= 49.0f) ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
     }
     skin_update(&npc_sa, &skin_hero_m, dt);
     mouth_step(&npc_talk_t, &npc_mouth_t, &npc_mouth_tg, &npc_sa.jaw, 0, dt);
@@ -4566,6 +4762,9 @@ void game_update(const Input *in, float dt)
         if (dlg_who < 0) npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
         villagers_update(dt);
         update_projectiles(dt);
+        return;
+    case ST_CUT:
+        cutscene_update(pressed, dt);
         return;
     case ST_SHOP:
         update_shop(in, pressed, dt);
@@ -5369,6 +5568,7 @@ void game_render(void)
         cam.pitch = cam.pitch + (cpitch - cam.pitch) * k;
     }
 
+    if (state == ST_CUT) cutscene_camera(&cam);
 #ifdef HOST_BUILD
     {   /* camera fixa para comparar cenario no simulador: CAM="x,y,z,yaw,pitch" */
         const char *cs = getenv("CAM");
@@ -5473,6 +5673,17 @@ void game_render(void)
     case ST_EQUIP: draw_equip(); break;
     case ST_PAUSE: draw_pause(); break;
     case ST_DIALOG: draw_dialog(); break;
+    case ST_CUT: {
+        const char *who = cut_who(), *line = cut_line();
+        ui_topo(0, 0, 1280, 64, cor(0, 0, 0, 255));
+        ui_topo(0, 832, 1280, 64, cor(0, 0, 0, 255));
+        if (who && line) {
+            ui_texto(150, 742, 27, who, UC_OURO, 0, 0.18f);
+            ui_paragrafo(150, 778, 980, 30, 38, line, UC_TINTA, 0.02f, -1);
+        }
+        ui_texto(1208, 852, 22, "START: PULAR", C_FRACA, 2, 0.06f);
+        break;
+    }
     case ST_SHOP: draw_shop(); break;
     case ST_DEAD: draw_dead(); break;
     case ST_END: draw_end(); break;
