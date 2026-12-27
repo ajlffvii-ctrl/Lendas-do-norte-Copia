@@ -1463,7 +1463,7 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
     e->alive = 0;
     e->slam = 0.0f;
     enemy_drop(e);
-    e->stun_t = e->open_t = 0.0f; e->poise = 0.0f;
+    e->stun_t = e->open_t = e->stop_t = 0.0f; e->poise = 0.0f;   /* sem hitstop no corpo: o caminho de morto nao decrementa stop_t e a queda ficava a 6% */
     /* clipe de gente dura 2,4 s (caia em camera lenta); o de bicho, ~1,0 s. Acelera so a queda:
        corpo no chao em ~0,6-0,9 s, assentado ate ~1 s; os 12 s de corpo nao mudam */
     skin_play(&e->sa, CLIP_DEATH, 1, kinds[e->type].beast ? 1.6f : e->boss ? 2.4f : 2.6f);
@@ -1824,7 +1824,7 @@ static void hero_strike(int i, const AtkPlay *g, float mul)
     hit_poise = g->poise * mul; hit_fl = g->fl; hit_side = lado[pl.atk_id] ? lado[pl.atk_id] : (i & 1 ? 1 : -1);
     enemy_damage(e, dmg, ux / ul * g->push / 8.0f, uz / ul * g->push / 8.0f);
     hit_poise = 12.0f; hit_fl = 0; hit_side = 1;
-    e->stop_t = heavy ? 0.10f : 0.05f;
+    if (e->alive) e->stop_t = heavy ? 0.10f : 0.05f;   /* golpe que mata nao congela a queda */
     sfx_at(sfx_pick(SFX_ACERTO1, 2), e->x, e->y + 1.0f, e->z, heavy ? 100 : 88);
     if (heavy) sfx_at(SFX_IMPACTO, e->x, e->y + 1.0f, e->z, 45);
     if ((e->type == EN_DRAUGR || e->type == EN_BANDIT) && !u) fx_sparks(v3(e->x, e->y + 1.2f, e->z), heavy ? 14 : 7, col(255, 230, 170));
@@ -4876,7 +4876,7 @@ static void animate(float dt)
             if (e->sa.legs_w < 0.01f) e->sa.legs_w = 0.0f;
             else skin_update(&en_legs[i], em, dt);
         }
-        skin_update(&e->sa, em, e->stop_t > 0.0f ? dt * 0.06f : dt);
+        skin_update(&e->sa, em, e->alive && e->stop_t > 0.0f ? dt * 0.06f : dt);   /* hitstop so em vivo: morto cai em tempo real */
         if (e->alive && e->atk) e->sa.t = e->atk_el;
     }
 }
