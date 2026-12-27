@@ -8,8 +8,6 @@
 void audio_init(void);
 /* efeito: volume 0..100, pan -100 (esquerda) .. 100 (direita) */
 void audio_sfx(int id, int vol, int pan);
-/* voz de NPC: canal fixo, uma por vez (a nova corta a anterior) */
-void audio_voice(int id);
 /* troca a musica (MUS_*, ou MUS_NENHUMA para silencio) com transicao suave; repetir a mesma nao faz nada */
 void audio_music(int mus);
 /* volume geral da musica 0..100 */

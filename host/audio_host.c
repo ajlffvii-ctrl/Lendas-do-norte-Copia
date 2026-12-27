@@ -11,7 +11,6 @@ static int lg(void) { if (logon < 0) logon = getenv("SOMLOG") != 0; return logon
 void audio_init(void) {}
 int audio_ok(void) { return 1; }
 void audio_sfx(int id, int vol, int pan) { if (lg()) fprintf(stderr, "[%5d] SOM efeito %d vol %d pan %d\n", host_frame, id, vol, pan); }
-void audio_voice(int id) { if (lg()) fprintf(stderr, "[%5d] SOM voz %d\n", host_frame, id); }
 void audio_music(int mus)
 {
     if (mus == cur) return;
@@ -21,3 +20,4 @@ void audio_music(int mus)
 void audio_music_volume(int vol) { (void)vol; }
 void audio_update(void) {}
 void audio_debug(char *buf, int len) { snprintf(buf, len, "SOM M%d", cur); }
+

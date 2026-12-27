@@ -343,7 +343,7 @@ static void draw_hud(void)
         const Villager *v = &vil[near_villager()];
         sprintf(buf, "FALAR COM %s, %s", v->name, v->role);
         hud_acao(buf);
-    } else if (c >= 0 || enc_near_chest()) hud_acao("ABRIR BAÚ");
+    } else if (c >= 0 || enc_near_chest() || near_camp_chest() >= 0) hud_acao("ABRIR BAÚ");
     else if (near_axe()) hud_acao("PEGAR O MACHADO DE ERIK");
     for (i = 0; i < world_sign_count(); i++) {           /* placas da estrada: o nome aparece na tabua de perto */
         V3 p;
@@ -803,12 +803,7 @@ static void update_create(const Input *in, unsigned pressed, float dt)
     gira_heroi(in, dt);
     cria_k = clampf(cria_k + (create_row >= CR_CABELO && create_row <= CR_OLHOS ? dt : -dt) / 0.55f, 0.0f, 1.0f);
     if ((pressed & BTN_START) || ((pressed & BTN_CROSS) && create_row == CR_COMECAR)) {
-        state = ST_PLAY;
-        pl.yaw = 0.0f;
-        cam_yaw = 0.0f;
-        cam_pitch = 0.2f;
-        notice_show("PEDRAFRIA");
-        cur_place = 0;
+        cutscene_start();
     } else if (pressed & BTN_CROSS) create_row += create_row == CR_CABELO && hero_sex ? 2 : 1;
 }
 
@@ -1001,4 +996,13 @@ static void draw_end(void)
     ui_texto(640, 498, 29, "Obrigado por jogar esta demo!", UC_TINTA, 1, 0.03f);
     ui_ajuda(640.0f - 164.0f, 560, 0, p);
     ui_modo(1, 0, 0);
+}
+
+/* cutscene de chegada: faixas de cinema e aviso para pular (sem dialogos) */
+static void draw_cut(void)
+{
+    ui_modo(1, 0, 0);
+    ui_ret(0, 0, 1280, 72, cor(0, 0, 0, 255));
+    ui_ret(0, 824, 1280, 72, cor(0, 0, 0, 255));
+    ui_texto(1240, 862, 22, "START: PULAR", cor(220, 214, 196, 200), 2, 0.10f);
 }

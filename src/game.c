@@ -34,7 +34,7 @@ static unsigned int prof_t;
 /* tipos                                                               */
 /* ------------------------------------------------------------------ */
 
-enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP };
+enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP, ST_CUT };
 enum { EN_WOLF, EN_DRAUGR, EN_BEAR, EN_BANDIT };
 /* o que muda de um tipo de inimigo para outro (o chefe e os niveis por regiao ajustam por cima) */
 typedef struct {
@@ -184,6 +184,8 @@ static int dmg_by_guard;          /* o golpe que esta sendo aplicado veio do gua
 static int n_en;
 #define NCHEST 2
 static Chest chests[NCHEST];
+#define NCAMP_CHEST 3       /* um bau em cada acampamento de bandidos (fora do save, como o do encontro) */
+static Chest camp_chests[NCAMP_CHEST];
 static Fireball fb[MAX_FB];
 static Arrow ar[MAX_AR];
 static V3 aim_cam_p, aim_cam_f;
@@ -193,6 +195,7 @@ static Particle pt[MAX_PT];
 static int state;
 static float gtime;
 static float cam_yaw, cam_pitch, cam_dist, cam_dist_now = 3.4f;
+static float cut_t;   /* cutscene de chegada: segundos desde o comeco */
 static float shake_t;   /* tremida leve da tela quando o jogador apanha */
 static float dead_el;          /* ha quanto tempo o heroi caiu: a tela de morte espera o corpo chegar ao chao */
 static float cam_lx, cam_lz, cam_cai;   /* atraso da camera nos golpes e esquivas: o corpo avanca na tela e ela alcanca depois */
@@ -891,6 +894,14 @@ void game_init(void)
         int i, k, n = world_dens(pts);
         for (i = 0; i < n; i++) add_enemy(EN_BEAR, pts[i][0], pts[i][1], 0);
         n = world_camps(pts);
+        for (i = 0; i < n && i < NCAMP_CHEST; i++) {   /* bau do acampamento, ao lado da fogueira */
+            float a = (float)i * 1.7f - 0.9f;
+            camp_chests[i].x = pts[i][0] + sinf(a) * 2.6f;
+            camp_chests[i].z = pts[i][1] + cosf(a) * 2.6f;
+            camp_chests[i].y = world_height(camp_chests[i].x, camp_chests[i].z);
+            camp_chests[i].yaw = a;   /* frente virada para fora da fogueira */
+            camp_chests[i].opened = 0;
+        }
         for (i = 0; i < n; i++)
             for (k = 0; k < 3; k++) {
                 float a = (float)k * 2.094f + (float)i;
@@ -2281,6 +2292,7 @@ static float bow_yaw(void)
 }
 
 static int near_chest(void);
+static int near_camp_chest(void);
 static int near_villager(void);
 static int near_npc(void);
 #define CAST_LEN 0.62f       /* conjurando (o clipe continua ate voltar para a guarda) */
@@ -2304,7 +2316,7 @@ static int cross_busy(void)
 {
     cross_dodge = 1;
     if ((armed() || pl.dodge_t > 0.0f) && enemy_near(7.0f)) return 0;
-    if (near_npc() || near_villager() >= 0 || near_chest() >= 0 || near_axe()) cross_dodge = 0;
+    if (near_npc() || near_villager() >= 0 || near_chest() >= 0 || near_camp_chest() >= 0 || near_axe()) cross_dodge = 0;
     return !cross_dodge;
 }
 
@@ -2955,8 +2967,9 @@ static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float s
     } else if (!e->foe) { e->orbit_t = 0.5f + ernd() * 0.6f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
 }
 
-/* fade do corpo morto: nos ultimos 2 s ele dissolve para a cor da neblina (tinta que a VU1 e o EE ja
-   aplicam; nao ha alfa por personagem no motor) e solta fumaca, para nao sumir de uma vez aos CORPSE_T */
+/* fade do corpo morto: nos ultimos 2 s ele escurece virando cinza (tinta que a VU1 e o EE ja aplicam;
+   nao ha alfa por personagem no motor) e dissolve em faiscas douradas que sobem, para nao sumir de
+   uma vez aos CORPSE_T */
 #define CORPSE_FADE 2.0f
 static float corpse_fade(const Enemy *e)
 {
@@ -2966,15 +2979,48 @@ static float corpse_fade(const Enemy *e)
     return t * t * (3.0f - 2.0f * t);   /* suave nas pontas */
 }
 
-/* fumaca do corpo dissolvendo; chamar depois de dead_t += dt (prev = valor antes) */
+/* faiscas douradas subindo do corpo inteiro (espalhadas ao longo dele, conforme o tipo);
+   boost acelera a subida (baforada final). Particulas aditivas FX_GLOW, custo baixo */
+static void fx_ash_sparks(const Enemy *e, int n, float boost)
+{
+    float s = sinf(e->yaw), c = cosf(e->yaw);
+    float len = e->boss ? 1.15f : e->type == EN_BEAR ? 1.05f : e->type == EN_WOLF ? 0.65f : 0.85f;
+    float wid = e->type == EN_BEAR ? 0.50f : e->type == EN_WOLF ? 0.30f : 0.35f;
+    int k;
+    for (k = 0; k < n; k++) {
+        float along = rsym(len), side = rsym(wid);
+        V3 p = v3(e->x + s * along + c * side, e->y + 0.18f + fxr() * 0.40f, e->z + c * along - s * side);
+        V3 v = v3(rsym(0.22f), (0.65f + fxr() * 0.95f) * boost, rsym(0.22f));
+        Particle *q = fx(p, v, 0.75f + fxr() * 0.75f, 0.045f + fxr() * 0.055f, -0.018f, -0.35f,
+                         col(255, 226, 150), col(255, 128, 28), FX_GLOW, 1, 128);
+        q->drag = 0.35f;
+        q->kind = 1;   /* acende e apaga devagar */
+        if (k % 6 == 0) {   /* brasa maior e suave por baixo das faiscas */
+            Particle *g = fx(p, v3(v.x * 0.5f, v.y * 0.55f, v.z * 0.5f), 0.9f + fxr() * 0.6f,
+                             0.16f + fxr() * 0.08f, -0.05f, -0.25f, col(255, 190, 90), col(230, 100, 25),
+                             FX_GLOW, 1, 52);
+            g->drag = 0.35f;
+            g->kind = 1;
+        }
+    }
+}
+
+/* cinzas do morto-vivo dissolvendo; chamar depois de dead_t += dt (prev = valor antes) */
 static void corpse_fx(Enemy *e, float prev, float dt)
 {
+    float fade, want;
+    int n;
+    if (e->type != EN_DRAUGR) return;   /* faiscas douradas so dos mortos-vivos; os outros so dissolvem (cinza) */
     if (e->dead_t <= CORPSE_T - CORPSE_FADE || dist2d(pl.x, pl.z, e->x, e->z) > 45.0f) return;
-    if (prev <= CORPSE_T && e->dead_t > CORPSE_T) {          /* sumiu: baforada final cobre o corte */
-        int k;
-        for (k = 0; k < 8; k++) fx_smoke(v3(e->x, e->y + 0.35f, e->z), 1.6f, 100);
-    } else if (fxr() < dt * (4.0f + 14.0f * corpse_fade(e)))
-        fx_smoke(v3(e->x, e->y + 0.3f, e->z), 1.3f, 90);
+    if (prev <= CORPSE_T && e->dead_t > CORPSE_T) {          /* sumiu: ultima subida de faiscas cobre o corte */
+        fx_ash_sparks(e, 42, 1.45f);
+        return;
+    }
+    fade = corpse_fade(e);
+    want = dt * (16.0f + 60.0f * fade);                      /* cada vez mais faiscas conforme dissolve */
+    n = (int)want;
+    if (fxr() < want - (float)n) n++;
+    if (n > 0) fx_ash_sparks(e, n, 0.85f + 0.5f * fade);
 }
 
 static void update_enemies(float dt)
@@ -3385,6 +3431,27 @@ static void open_chest(int i)
     pl.yaw = atan2f(c->x - pl.x, c->z - pl.z);
 }
 
+static int near_camp_chest(void)
+{
+    int i;
+    for (i = 0; i < NCAMP_CHEST; i++)
+        if (!camp_chests[i].opened && dist2d(pl.x, pl.z, camp_chests[i].x, camp_chests[i].z) < 2.4f) return i;
+    return -1;
+}
+
+static void open_camp_chest(int i)
+{
+    Chest *c = &camp_chests[i];
+    c->opened = 1;
+    pl.gold += 50 + 20 * i; pl.potions += 2; pl.spots += 1;
+    msg_push(i == 0 ? "Baú dos bandidos: +50 ouro, +2 de cura, +1 de vigor"
+           : i == 1 ? "Baú dos bandidos: +70 ouro, +2 de cura, +1 de vigor"
+                    : "Baú dos bandidos: +90 ouro, +2 de cura, +1 de vigor");
+    gain_xp(30);
+    spawn_particles(v3(c->x, c->y + 0.8f, c->z), 10, col(255, 220, 90), 3.0f);
+    pl.yaw = atan2f(c->x - pl.x, c->z - pl.z);
+}
+
 /* ------------------------------------------------------------------ */
 /* moradores da vila: rotinas, falas e lojas                           */
 /* ------------------------------------------------------------------ */
@@ -3490,67 +3557,8 @@ static int npc_blinking(void)
 }
 
 /* fala de dialogo: o tempo de boca mexendo vem do tamanho do texto */
-/* voz da fala de dialogo (canal fixo: avancar corta a anterior) */
-static void voice_line(const char *line)
-{
-    static const struct { const char *txt; int sfx; } v[] = {
-        { "Viajante, que bom ver um rosto novo em Pedrafria.", SFX_VOZ_BJORN1 },
-        { "Lobos famintos descem da floresta e atacam os rebanhos.", SFX_VOZ_BJORN2 },
-        { "Cace três deles na mata a leste. Depois, conto dos mortos.", SFX_VOZ_BJORN3 },
-        { "Ainda ouço os uivos. Faltam lobos na mata a leste.", SFX_VOZ_BJORN4 },
-        { "Você voltou. Tome estas moedas e duas poções.", SFX_VOZ_BJORN5 },
-        { "Valdrun não era monstro. Era nosso maior herói.", SFX_VOZ_BJORN6 },
-        { "Ele temeu ser esquecido e roubou o amuleto dos mortos.", SFX_VOZ_BJORN7 },
-        { "Morreu abraçado a ele e acordou o primeiro morto.", SFX_VOZ_BJORN8 },
-        { "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.", SFX_VOZ_BJORN9 },
-        { "Se ouvir seu nome na névoa, não responda. Nunca responda.", SFX_VOZ_BJORN10 },
-        { "O amuleto... Os mortos vão dormir outra vez.", SFX_VOZ_BJORN11 },
-        { "Ele se lembrava do menino da janela, não é? Obrigado.", SFX_VOZ_BJORN12 },
-        { "Volte sempre. Pedrafria lembra de quem a salvou.", SFX_VOZ_BJORN13 },
-        { "Espada boa não mata morto, mas quebra osso que é uma beleza.", SFX_VOZ_ULF1 },
-        { "Enterrei meu irmão duas vezes. Na segunda, usei a maça.", SFX_VOZ_ULF2 },
-        { "Não durma fora da vila. Meu marido voltou andando, sem falar.", SFX_VOZ_INGRID1 },
-        { "Bjorn sabe a verdade. A gente fingia que era história de velho.", SFX_VOZ_INGRID2 },
-        { "Dizem que Valdrun chama os vivos pelo nome na névoa.", SFX_VOZ_HELGA1 },
-        { "Bjorn viu ele fugir com o amuleto quando era menino.", SFX_VOZ_HELGA2 },
-        { "Os lobos levaram mais duas ovelhas esta noite.", SFX_VOZ_SVEN1 },
-        { "Algo empurra as matilhas para perto da vila.", SFX_VOZ_SVEN2 },
-        { "Os mortos andam no cemitério de Valdrun, dizem.", SFX_VOZ_ASTRID1 },
-        { "Minha avó dizia que o amuleto mantinha os mortos dormindo.", SFX_VOZ_ASTRID2 },
-        { "Vigio a estrada toda noite. Os uivos estão mais perto.", SFX_VOZ_TORVALD1 },
-        { "Se ouvir seu nome na névoa, tranque a porta e cale-se.", SFX_VOZ_TORVALD2 },
-        { "Não ande na mata à noite. Os lobos andam em bando.", SFX_VOZ_FREYA1 },
-        { "Antes vinham caçadores de Pedrafria. Hoje, só lobos.", SFX_VOZ_FREYA2 },
-        { "Teço a lã de Ventoalto para as vilas do vale.", SFX_VOZ_SIGRID1 },
-        { "Em Brumafunda a névoa nunca sobe. Eu não moraria lá.", SFX_VOZ_SIGRID2 },
-        { "Sou coveiro. A terra do túmulo anda remexida.", SFX_VOZ_RAGNAR1 },
-        { "Enterramos os mortos, mas eles não querem dormir.", SFX_VOZ_RAGNAR2 },
-        { "Sou Erik, lenhador. Os lobos me cercaram na mata.", SFX_VOZ_ERIK1 },
-        { "Perdi o machado do meu avô na fuga. Traga-o de volta.", SFX_VOZ_ERIK2 },
-        { "O machado do meu avô ficou na mata. Procure por lá.", SFX_VOZ_ERIK3 },
-        { "É ele! O machado do meu avô! Obrigado, de verdade.", SFX_VOZ_ERIK4 },
-        { "Com esse machado, a lenha rende o dobro.", SFX_VOZ_ERIK5 },
-        { "Sou Leif, pastor. Uma matilha fez toca perto do pasto.", SFX_VOZ_LEIF1 },
-        { "Já perdi cinco ovelhas. Acabe com os lobos, por favor.", SFX_VOZ_LEIF2 },
-        { "Ainda ouço a matilha à noite. Faltam lobos no pasto.", SFX_VOZ_LEIF3 },
-        { "A matilha se foi! Minhas ovelhas dormem em paz.", SFX_VOZ_LEIF4 },
-        { "Desde que você limpou a toca, nenhuma ovelha sumiu.", SFX_VOZ_LEIF5 },
-        { "Sou Yrsa, curandeira. Algo acordou no túmulo antigo.", SFX_VOZ_YRSA1 },
-        { "Mortos saem das covas. Ervas não servem contra eles.", SFX_VOZ_YRSA2 },
-        { "Ainda há mortos nas covas do túmulo antigo.", SFX_VOZ_YRSA3 },
-        { "Os mortos descansam de novo. Obrigada, viajante.", SFX_VOZ_YRSA4 },
-        { "A névoa guarda segredos. Os mortos, também.", SFX_VOZ_YRSA5 },
-    };
-    int i;
-    if (!line) return;
-    for (i = 0; i < (int)(sizeof(v) / sizeof(v[0])); i++) if (!strcmp(line, v[i].txt)) {
-        audio_voice(v[i].sfx);
-        return;
-    }
-}
 static void talk_begin(const char *line)
 {
-    voice_line(line);
     float t = line ? (float)strlen(line) * 0.05f : 1.0f;
     if (t < 1.0f) t = 1.0f;
     if (t > 5.0f) t = 5.0f;
@@ -4779,7 +4787,7 @@ static void animate(float dt)
         else skin_play(&pl_sa, CLIP_FALL, 0, 1.0f);
     } else if (pl.land_t > 0.0f && pl.move < 0.3f) {
         if (pl_sa.clip != CLIP_LAND) skin_play(&pl_sa, CLIP_LAND, 1, 2.2f);
-    } else if (pl.move > 0.15f && state == ST_PLAY && !(lock_t >= 0 && en[lock_t].alive && !pl.sprinting)) {
+    } else if (pl.move > 0.15f && (state == ST_PLAY || state == ST_CUT) && !(lock_t >= 0 && en[lock_t].alive && !pl.sprinting)) {
         int bw = bow_hand();                         /* com o arco na mao: mesmas pernas, a mao esquerda leva o arco */
         if (pl.sprinting) skin_play_sync(&pl_sa, hero_model(), bw ? CLIP_BW_SPRINT : CLIP_SPRINT, 1.0f);
         else if (pl.move > 0.6f) skin_play_sync(&pl_sa, hero_model(), bw ? CLIP_BW_RUN : CLIP_RUN, 1.0f);
@@ -4881,6 +4889,59 @@ static void animate(float dt)
     }
 }
 
+/* cutscene de chegada (sem dialogos nem vozes): heroi vem pela estrada do sul, entra em Pedrafria e o jogo comeca */
+#define CUT_LEN 18.0f
+static void cutscene_end(void)
+{
+    pl.x = START_X; pl.z = START_Z; pl.y = world_height(pl.x, pl.z);
+    pl.yaw = 0.0f; pl.move = 0.0f; pl.spd = 0.0f;
+    cam_yaw = 0.0f; cam_pitch = 0.2f; cam_dist_now = 3.4f;
+    notice_show("PEDRAFRIA");
+    cur_place = 0;
+    state = ST_PLAY;
+}
+static void cutscene_start(void)
+{
+    float dx, dz;
+    cut_t = 0.0f;
+    road_at(0, 45.0f, &pl.x, &pl.z, &dx, &dz);
+    pl.y = world_height(pl.x, pl.z);
+    pl.yaw = atan2f(-dx, -dz);          /* a estrada 0 sai da vila: ele vem no sentido contrario */
+    pl.spd = 34.0f / 15.0f; pl.move = pl.spd / 5.2f;   /* ja entra andando, como na versao aprovada */
+    state = ST_CUT;
+}
+static void cutscene_update(unsigned pressed, float dt)
+{
+    float s, dx, dz;
+    if (pressed & (BTN_START | BTN_CROSS)) { cutscene_end(); return; }
+    cut_t += dt;
+    if (cut_t >= CUT_LEN) { cutscene_end(); return; }
+    {   /* anda 34 m em 15 s em velocidade constante e fica 3 s olhando a vila,
+           como na versao aprovada. A posicao e a direcao sao suavizadas ao longo
+           da estrada: o eixo dela e feito de trechos retos de ~2,5 m e a direcao
+           de cada trecho muda de repente, o que girava o corpo e a camera de uma
+           vez a cada ~1 s no plano distante dos primeiros segundos (os "cortes"
+           que o Antonio viu). Amostrar a estrada um pouco antes e depois e tirar
+           a media mantem a caminhada continua, sem saltos. */
+        const float V = 34.0f / 15.0f;
+        float x0, z0, x1, z1, xa, za, xb, zb;
+        s = 45.0f - (cut_t < 15.0f ? cut_t : 15.0f) * V;
+        road_at(0, s - 1.2f, &x0, &z0, &dx, &dz);
+        road_at(0, s, &pl.x, &pl.z, &dx, &dz);
+        road_at(0, s + 1.2f, &x1, &z1, &dx, &dz);
+        pl.x = 0.25f * x0 + 0.5f * pl.x + 0.25f * x1;
+        pl.z = 0.25f * z0 + 0.5f * pl.z + 0.25f * z1;
+        road_at(0, s - 3.0f, &xa, &za, &dx, &dz);   /* para onde ele vai */
+        road_at(0, s + 3.0f, &xb, &zb, &dx, &dz);   /* de onde ele vem */
+        pl.yaw = atan2f(xa - xb, za - zb);
+        pl.y = world_height(pl.x, pl.z);
+        pl.spd = cut_t < 15.0f ? V : 0.0f;
+        pl.move = pl.spd / 5.2f;        /* mesma relacao velocidade/animacao do jogo */
+    }
+    villagers_update(dt);
+    update_projectiles(dt);
+}
+
 #include "telas.h"      /* HUD, menus e telas */
 
 void game_update(const Input *in, float dt)
@@ -4941,7 +5002,7 @@ void game_update(const Input *in, float dt)
         }
         if (fight && state == ST_PLAY) combat_hold = 5.0f;
         else if (combat_hold > 0.0f) combat_hold -= dt;
-        if (state == ST_TITLE || state == ST_CREATE) m = MUS_VILA;
+        if (state == ST_TITLE || state == ST_CREATE || state == ST_CUT) m = MUS_VILA;
         else if ((boss || cem_st == CS_TREMOR) && state == ST_PLAY) m = MUS_CHEFE;
         else if (combat_hold > 0.0f) m = MUS_COMBATE;
         else m = world_village_dist(pl.x, pl.z) < 90.0f ? MUS_VILA : MUS_EXPLORA;
@@ -4969,6 +5030,9 @@ void game_update(const Input *in, float dt)
         return;
     case ST_CREATE:
         update_create(in, pressed, dt);
+        return;
+    case ST_CUT:
+        cutscene_update(pressed, dt);
         return;
     case ST_EQUIP:
         update_equip(in, pressed, dt);
@@ -5054,6 +5118,7 @@ void game_update(const Input *in, float dt)
     if ((pressed & BTN_CROSS) && !cross_dodge) {
         int c = near_chest(), v = near_villager();
         if (enc_near_chest()) { enc_open_chest(); return; }
+        if (near_camp_chest() >= 0) { open_camp_chest(near_camp_chest()); return; }
         if (near_npc()) { talk_npc(); return; }
         if (v >= 0) { talk_villager(v); return; }
         if (c >= 0) open_chest(c);
@@ -5386,16 +5451,16 @@ static void draw_enemy(int i)
     const Enemy *e = &en[i];
     V3 o = v3(e->x, e->y, e->z);
     float sc = e->boss ? 1.3f : 1.0f;
-    float fade = corpse_fade(e);            /* 0 = corpo inteiro; 1 = dissolvido na neblina */
-    Col fog = r_fog_color();
-    o.y -= 0.12f * fade * fade;             /* baixa so 12 cm dissolvendo (nao e o afundamento antigo) */
+    float fade = corpse_fade(e);            /* 0 = corpo inteiro; 1 = cinza, dissolvendo em faiscas */
+    Col ash = col(30, 26, 22);              /* cinza escura: o corpo escurece antes de sumir */
+    o.y -= 0.12f * fade * fade;             /* assenta so 12 cm virando cinza (nao e o afundamento antigo) */
     if (!e->alive) {
         if (e->dead_t > CORPSE_T) return;   /* corpo fica deitado ate sumir, sem afundar */
     }
     if (dist2d(pl.x, pl.z, e->x, e->z) > 70.0f) return;
     if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), e->boss ? 2.2f : e->type == EN_BEAR ? 2.2f : 1.5f) || cam_in_body(o, sc)) return;
     if (e->type == EN_BEAR) {
-        if (fade > 0.0f) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, fog, fade, SKIN_ALL_PARTS, 0);
+        if (fade > 0.0f) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, ash, fade, SKIN_ALL_PARTS, 0);
         else if (e->aggro && e->alive) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(70, 40, 30), 0.22f, SKIN_ALL_PARTS, 0);
         else skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(0, 0, 0), 0.0f, SKIN_ALL_PARTS, 0);
         return;
@@ -5418,7 +5483,7 @@ static void draw_enemy(int i)
                 arco_pose(bm_, &e->sa, &p);
                 adaga = e->alive && e->aggro && e->bow_k < 0.3f;
             }
-            skin_draw_variant_hide_tint(bandit_var[e->look], &e->sa, o, e->yaw, 1.0f, hide, fog, fade);
+            skin_draw_variant_hide_tint(bandit_var[e->look], &e->sa, o, e->yaw, 1.0f, hide, ash, fade);
             if (fade < 0.6f && r_view_dist(o) < 28.0f) {
                 if (e->look == 1) {
                     if (adaga) draw_dagger(bm_, &e->sa, o, e->yaw, 0);
@@ -5431,13 +5496,13 @@ static void draw_enemy(int i)
         return;
     }
     if (e->type == EN_WOLF) {
-        if (fade > 0.0f) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, fog, fade, SKIN_ALL_PARTS, 0);
+        if (fade > 0.0f) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, ash, fade, SKIN_ALL_PARTS, 0);
         else if (e->aggro && e->alive) skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, col(58, 54, 50), 0.25f, SKIN_ALL_PARTS, 0);
         else skin_draw(&skin_wolf, &e->sa, o, e->yaw, 1.0f, col(0, 0, 0), 0.0f, SKIN_ALL_PARTS, 0);
         return;
     }
     if (!skin_variant_ready(dead_var[dead_look(i)])) return;
-    skin_draw_variant_tint(dead_var[dead_look(i)], &e->sa, o, e->yaw, sc, fog, fade);
+    skin_draw_variant_tint(dead_var[dead_look(i)], &e->sa, o, e->yaw, sc, ash, fade);
     {   /* a noite os olhos brilham (azul gelado); os do Senhor Draugr, sempre */
         float nk = e->boss && night_k() < 0.7f ? 0.7f : night_k();
         if (nk > 0.3f && e->alive && r_view_dist(o) < 34.0f) {
@@ -5450,7 +5515,7 @@ static void draw_enemy(int i)
             }
         }
     }
-    if (CAPES) cloth_draw(&e->cloth, fog, fade);
+    if (CAPES) cloth_draw(&e->cloth, ash, fade);
 }
 
 static void draw_enemies(void)
@@ -5532,6 +5597,16 @@ static void draw_chests(void)
     if (enc_chest_on) {
         V3 o = v3(enc_chest_x, world_height(enc_chest_x, enc_chest_z), enc_chest_z);
         if (r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.0f)) mdl_chest(o, enc_chest_yaw, enc_chest_opened);
+    }
+    for (i = 0; i < NCAMP_CHEST; i++) {
+        const Chest *c = &camp_chests[i];
+        V3 o = v3(c->x, c->y, c->z);
+        if (!r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.0f)) continue;
+        {
+            int lit = r_firelight_begin(v3(o.x, o.y + 0.5f, o.z), 0.5f);      /* fogueira do acampamento */
+            mdl_chest(o, c->yaw, c->opened);
+            if (lit) r_firelight_end();
+        }
     }
     for (i = 0; i < NCHEST; i++) {
         const Chest *c = &chests[i];
@@ -5665,6 +5740,25 @@ void game_render(void)
         cam.yaw = cam_yaw;
         cam.pos = v3(target.x - sinf(cam.yaw) * cosf(cam.pitch) * 22.0f, target.y + sinf(cam.pitch) * 22.0f,
                      target.z - cosf(cam.yaw) * cosf(cam.pitch) * 22.0f);
+    } else if (state == ST_CUT) {
+        /* planos com cortes de camera, como na versao aprovada pelo Antonio:
+           0-6 s estrada de longe, 6-10 s close no rosto, 10-15 s atras dele com
+           Pedrafria a frente, 15-18 s parado na entrada olhando a vila */
+        static const float kp[4][3] = {         /* posicao da camera: direita, altura, frente */
+            { 11.0f, 4.0f, -7.0f }, { 0.38f, 1.56f, 1.15f },
+            { 2.5f, 2.3f, -5.5f }, { 0.8f, 1.9f, -3.8f }
+        };
+        static const float kl[4][3] = {         /* ponto olhado, tambem em relacao ao heroi */
+            { 0.0f, 1.2f, 5.0f }, { 0.0f, 1.50f, 0.0f },
+            { 0.0f, 1.4f, 8.0f }, { 0.0f, 2.0f, 11.0f }
+        };
+        float fx = sinf(pl.yaw), fz = cosf(pl.yaw), rx = cosf(pl.yaw), rz = -sinf(pl.yaw);
+        int i = cut_t < 6.0f ? 0 : cut_t < 10.0f ? 1 : cut_t < 15.0f ? 2 : 3;
+        cam.pos = v3(pl.x + rx * kp[i][0] + fx * kp[i][2], pl.y + kp[i][1], pl.z + rz * kp[i][0] + fz * kp[i][2]);
+        { V3 look = v3(pl.x + rx * kl[i][0] + fx * kl[i][2], pl.y + kl[i][1], pl.z + rz * kl[i][0] + fz * kl[i][2]);
+          V3 d = v3sub(look, cam.pos);
+          cam.yaw = atan2f(d.x, d.z);
+          cam.pitch = -asinf(clampf(d.y / (v3len(d) + 1e-6f), -1.0f, 1.0f)); }
     } else if (previa) {
         /* heroi a direita da tela; no equipamento a camera segue a direcao em que se jogava. Na criacao ela chega perto do rosto quando se
            escolhe cabelo, pele ou barba */
@@ -5926,6 +6020,7 @@ void game_render(void)
     case ST_EQUIP: draw_equip(); break;
     case ST_PAUSE: draw_pause(); break;
     case ST_DIALOG: draw_dialog(); break;
+    case ST_CUT: draw_cut(); break;
     case ST_SHOP: draw_shop(); break;
     case ST_DEAD: draw_dead(); break;
     case ST_END: draw_end(); break;
