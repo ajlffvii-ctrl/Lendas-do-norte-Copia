@@ -518,6 +518,11 @@ static float npc_x, npc_z, npc_yaw;
 /* dialogo */
 static const char *dlg_lines[6];
 static int dlg_n, dlg_i, dlg_after;
+/* opcoes de dialogo: menu de escolha antes da resposta do NPC */
+static int dlg_opt, opt_n, opt_sel, opt_quest;
+static const char *opt_label[4];
+static const char *opt_resp[4][5];
+static int opt_resp_n[4], opt_after[4], opt_kind[4];   /* kind: 0 resposta, 1 despedir, 2 loja, 3 missao da vila */
 static void villagers_init(void);
 static void villagers_stream(void);
 static void npc_init(void);
@@ -928,9 +933,26 @@ static void dialog_start(int after)
 {
     float tx = dlg_who >= 0 ? vil_px(dlg_who) : npc_x, tz = dlg_who >= 0 ? vil_pz(dlg_who) : npc_z;
     dlg_i = 0;
+    dlg_opt = 0;
     dlg_after = after;
     state = ST_DIALOG;
     talk_begin(dlg_lines[0]);
+    pl.yaw = atan2f(tx - pl.x, tz - pl.z);
+    pl.move = 0.0f;
+}
+
+static void opt_set(int i, const char *label, int kind, int after, int n,
+                    const char *a, const char *b, const char *c, const char *d, const char *e)
+{
+    opt_label[i] = label; opt_kind[i] = kind; opt_after[i] = after; opt_resp_n[i] = n;
+    opt_resp[i][0] = a; opt_resp[i][1] = b; opt_resp[i][2] = c; opt_resp[i][3] = d; opt_resp[i][4] = e;
+}
+static void options_begin(void)
+{
+    float tx = dlg_who >= 0 ? vil_px(dlg_who) : npc_x, tz = dlg_who >= 0 ? vil_pz(dlg_who) : npc_z;
+    dlg_opt = 1; opt_sel = 0; dlg_i = 0; dlg_n = 1;
+    dlg_lines[0] = "O que você quer saber?";
+    state = ST_DIALOG;
     pl.yaw = atan2f(tx - pl.x, tz - pl.z);
     pl.move = 0.0f;
 }
@@ -940,37 +962,54 @@ static void talk_npc(void)
     dlg_who = -1;
     switch (quest) {
     case 0:
-        dlg_lines[0] = "Viajante, que bom ver um rosto novo em Pedrafria.";
-        dlg_lines[1] = "Lobos famintos descem da floresta e atacam os rebanhos.";
-        dlg_lines[2] = "Cace três deles na mata a leste. Depois, conto dos mortos.";
-        dlg_n = 3; dialog_start(1);
+        opt_set(0, "Sobre os lobos", 0, 1, 3,
+            "Viajante, que bom ver um rosto novo em Pedrafria.",
+            "Lobos famintos descem da floresta e atacam os rebanhos.",
+            "Cace três deles na mata a leste. Depois, conto dos mortos.", 0, 0);
+        opt_set(1, "Sobre os mortos", 0, 0, 1,
+            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
         break;
     case 1:
-        dlg_lines[0] = "Ainda ouço os uivos. Faltam lobos na mata a leste.";
-        dlg_n = 1; dialog_start(0);
+        opt_set(0, "Sobre os lobos", 0, 0, 1,
+            "Ainda ouço os uivos. Faltam lobos na mata a leste.", 0, 0, 0, 0);
+        opt_set(1, "Sobre os mortos", 0, 0, 1,
+            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
         break;
     case 2:
-        dlg_lines[0] = "Você voltou. Tome estas moedas e duas poções.";
-        dlg_lines[1] = "Valdrun não era monstro. Era nosso maior herói.";
-        dlg_lines[2] = "Ele temeu ser esquecido e roubou o amuleto dos mortos.";
-        dlg_lines[3] = "Morreu abraçado a ele e acordou o primeiro morto.";
-        dlg_lines[4] = "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.";
-        dlg_n = 5; dialog_start(3);
+        opt_set(0, "Contei dos lobos", 0, 3, 5,
+            "Você voltou. Tome estas moedas e duas poções.",
+            "Valdrun não era monstro. Era nosso maior herói.",
+            "Ele temeu ser esquecido e roubou o amuleto dos mortos.",
+            "Morreu abraçado a ele e acordou o primeiro morto.",
+            "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.");
+        opt_set(1, "Quem era Valdrun?", 0, 0, 3,
+            "Valdrun não era monstro. Era nosso maior herói.",
+            "Ele temeu ser esquecido e roubou o amuleto dos mortos.",
+            "Morreu abraçado a ele e acordou o primeiro morto.", 0, 0);
         break;
     case 3:
-        dlg_lines[0] = "Se ouvir seu nome na névoa, não responda. Nunca responda.";
-        dlg_n = 1; dialog_start(0);
+        opt_set(0, "Sobre o amuleto", 0, 0, 1,
+            "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.", 0, 0, 0, 0);
+        opt_set(1, "Sobre a névoa", 0, 0, 1,
+            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
         break;
     case 4:
-        dlg_lines[0] = "O amuleto... Os mortos vão dormir outra vez.";
-        dlg_lines[1] = "Ele se lembrava do menino da janela, não é? Obrigado.";
-        dlg_n = 2; dialog_start(5);
+        opt_set(0, "Entregar o amuleto", 0, 5, 2,
+            "O amuleto... Os mortos vão dormir outra vez.",
+            "Ele se lembrava do menino da janela, não é? Obrigado.", 0, 0, 0);
+        opt_set(1, "Sobre Valdrun", 0, 0, 1,
+            "Ele se lembrava do menino da janela, não é? Obrigado.", 0, 0, 0, 0);
         break;
     default:
-        dlg_lines[0] = "Volte sempre. Pedrafria lembra de quem a salvou.";
-        dlg_n = 1; dialog_start(0);
+        opt_set(0, "Conversar", 0, 0, 1,
+            "Volte sempre. Pedrafria lembra de quem a salvou.", 0, 0, 0, 0);
+        opt_set(1, "Sobre Pedrafria", 0, 0, 1,
+            "O amuleto... Os mortos vão dormir outra vez.", 0, 0, 0, 0);
         break;
     }
+    opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
+    opt_n = 3;
+    options_begin();
 }
 
 static void gain_xp(int amount)
@@ -4271,27 +4310,72 @@ static void talk_quest(int q, Villager *v, int k)
     dialog_start(0);
 }
 
-/* falas dos moradores (mudam com a missao e a cada conversa) */
+/* falas dos moradores: menu de opcoes (assuntos, loja/missao e despedir) */
 static void talk_villager(int i)
 {
     Villager *v = &vil[i];
     int k = v->talks++;
     dlg_who = i;
     if (v->greet_t <= 0.0f && (k == 0 || v->greet_cd <= 0.0f)) vil_greet(v);
-    for (k = 0; k < N_SQ; k++) if (sq_giver[k] == i) { talk_quest(k, v, v->talks); return; }
-    k = v->talks - 1;
-    switch (i) {
-    case 7: dlg_lines[0] = k % 2 ? "Antes vinham caçadores de Pedrafria. Hoje, só lobos." : "Não ande na mata à noite. Os lobos andam em bando."; dlg_n = 1; break;
-    case 9: dlg_lines[0] = k % 2 ? "Em Brumafunda a névoa nunca sobe. Eu não moraria lá." : "Teço a lã de Ventoalto para as vilas do vale."; dlg_n = 1; break;
-    case 10: dlg_lines[0] = k % 2 ? "Enterramos os mortos, mas eles não querem dormir." : "Sou coveiro. A terra do túmulo anda remexida."; dlg_n = 1; break;
-    case 0: dlg_lines[0] = k % 2 ? "Enterrei meu irmão duas vezes. Na segunda, usei a maça." : "Espada boa não mata morto, mas quebra osso que é uma beleza."; dlg_n = 1; break;
-    case 1: dlg_lines[0] = k % 2 ? "Bjorn sabe a verdade. A gente fingia que era história de velho." : "Não durma fora da vila. Meu marido voltou andando, sem falar."; dlg_n = 1; break;
-    case 2: dlg_lines[0] = k % 2 ? "Bjorn viu ele fugir com o amuleto quando era menino." : "Dizem que Valdrun chama os vivos pelo nome na névoa."; dlg_n = 1; break;
-    case 3: dlg_lines[0] = k % 2 ? "Algo empurra as matilhas para perto da vila." : "Os lobos levaram mais duas ovelhas esta noite."; dlg_n = 1; break;
-    case 4: dlg_lines[0] = k % 2 ? "Minha avó dizia que o amuleto mantinha os mortos dormindo." : "Os mortos andam no cemitério de Valdrun, dizem."; dlg_n = 1; break;
-    default: dlg_lines[0] = k % 2 ? "Se ouvir seu nome na névoa, tranque a porta e cale-se." : "Vigio a estrada toda noite. Os uivos estão mais perto."; dlg_n = 1; break;
+    for (k = 0; k < N_SQ; k++) if (sq_giver[k] == i) {
+        opt_quest = k;
+        opt_set(0, "Sobre a missão", 3, 0, 0, 0, 0, 0, 0, 0);
+        if (i == 6) opt_set(1, "Sobre os lobos", 0, 0, 1, "Sou Erik, lenhador. Os lobos me cercaram na mata.", 0, 0, 0, 0);
+        else if (i == 8) opt_set(1, "Sobre as ovelhas", 0, 0, 1, "Sou Leif, pastor. Uma matilha fez toca perto do pasto.", 0, 0, 0, 0);
+        else opt_set(1, "Sobre o túmulo", 0, 0, 1, "Sou Yrsa, curandeira. Algo acordou no túmulo antigo.", 0, 0, 0, 0);
+        opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
+        opt_n = 3;
+        options_begin();
+        return;
     }
-    dialog_start(v->shop ? 20 + v->shop : 0);
+    switch (i) {
+    case 0:
+        opt_set(0, "Sobre armas e mortos", 0, 0, 1, "Espada boa não mata morto, mas quebra osso que é uma beleza.", 0, 0, 0, 0);
+        opt_set(1, "Sobre seu irmão", 0, 0, 1, "Enterrei meu irmão duas vezes. Na segunda, usei a maça.", 0, 0, 0, 0);
+        break;
+    case 1:
+        opt_set(0, "Sobre a vila", 0, 0, 1, "Não durma fora da vila. Meu marido voltou andando, sem falar.", 0, 0, 0, 0);
+        opt_set(1, "Sobre Bjorn", 0, 0, 1, "Bjorn sabe a verdade. A gente fingia que era história de velho.", 0, 0, 0, 0);
+        break;
+    case 2:
+        opt_set(0, "Sobre Valdrun", 0, 0, 1, "Dizem que Valdrun chama os vivos pelo nome na névoa.", 0, 0, 0, 0);
+        opt_set(1, "Sobre Bjorn", 0, 0, 1, "Bjorn viu ele fugir com o amuleto quando era menino.", 0, 0, 0, 0);
+        break;
+    case 3:
+        opt_set(0, "Sobre as ovelhas", 0, 0, 1, "Os lobos levaram mais duas ovelhas esta noite.", 0, 0, 0, 0);
+        opt_set(1, "Sobre as matilhas", 0, 0, 1, "Algo empurra as matilhas para perto da vila.", 0, 0, 0, 0);
+        break;
+    case 4:
+        opt_set(0, "Sobre o cemitério", 0, 0, 1, "Os mortos andam no cemitério de Valdrun, dizem.", 0, 0, 0, 0);
+        opt_set(1, "Sobre o amuleto", 0, 0, 1, "Minha avó dizia que o amuleto mantinha os mortos dormindo.", 0, 0, 0, 0);
+        break;
+    case 7:
+        opt_set(0, "Sobre a mata", 0, 0, 1, "Não ande na mata à noite. Os lobos andam em bando.", 0, 0, 0, 0);
+        opt_set(1, "Sobre Pedrafria", 0, 0, 1, "Antes vinham caçadores de Pedrafria. Hoje, só lobos.", 0, 0, 0, 0);
+        break;
+    case 9:
+        opt_set(0, "Sobre seu trabalho", 0, 0, 1, "Teço a lã de Ventoalto para as vilas do vale.", 0, 0, 0, 0);
+        opt_set(1, "Sobre Brumafunda", 0, 0, 1, "Em Brumafunda a névoa nunca sobe. Eu não moraria lá.", 0, 0, 0, 0);
+        break;
+    case 10:
+        opt_set(0, "Sobre o cemitério", 0, 0, 1, "Sou coveiro. A terra do túmulo anda remexida.", 0, 0, 0, 0);
+        opt_set(1, "Sobre os mortos", 0, 0, 1, "Enterramos os mortos, mas eles não querem dormir.", 0, 0, 0, 0);
+        break;
+    default:
+        opt_set(0, "Sobre a ronda", 0, 0, 1, "Vigio a estrada toda noite. Os uivos estão mais perto.", 0, 0, 0, 0);
+        opt_set(1, "Sobre a névoa", 0, 0, 1, "Se ouvir seu nome na névoa, tranque a porta e cale-se.", 0, 0, 0, 0);
+        break;
+    }
+    if (v->shop) {
+        opt_set(2, v->shop == SHOP_SMITH ? "Ver a ferraria" : v->shop == SHOP_STORE ? "Comprar no armazém" : "Pedir na taverna",
+                2, v->shop, 0, 0, 0, 0, 0, 0);
+        opt_set(3, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
+        opt_n = 4;
+    } else {
+        opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
+        opt_n = 3;
+    }
+    options_begin();
 }
 
 static void update_cloth(float dt)
@@ -4542,7 +4626,23 @@ void game_update(const Input *in, float dt)
         update_pause(in, pressed, dt);
         return;
     case ST_DIALOG:
-        if (pressed & (BTN_CROSS | BTN_CIRCLE)) {
+        if (dlg_opt) {
+            int v = seta(in, pressed, 0);
+            if (v) opt_sel = (opt_sel + v + opt_n) % opt_n;
+            if (pressed & BTN_CIRCLE) { dlg_opt = 0; state = ST_PLAY; dlg_who = -1; }
+            else if (pressed & BTN_CROSS) {
+                int k = opt_sel;
+                if (opt_kind[k] == 1) { dlg_opt = 0; state = ST_PLAY; dlg_who = -1; }
+                else if (opt_kind[k] == 2) { dlg_opt = 0; open_shop(opt_after[k]); }
+                else if (opt_kind[k] == 3) { dlg_opt = 0; talk_quest(opt_quest, &vil[dlg_who], 0); }
+                else {
+                    int j;
+                    dlg_n = opt_resp_n[k];
+                    for (j = 0; j < dlg_n; j++) dlg_lines[j] = opt_resp[k][j];
+                    dialog_start(opt_after[k]);
+                }
+            }
+        } else if (pressed & (BTN_CROSS | BTN_CIRCLE)) {
             dlg_i++;
             if (dlg_i >= dlg_n) dialog_finished();
             else talk_begin(dlg_lines[dlg_i]);

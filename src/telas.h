@@ -876,14 +876,26 @@ static void draw_create(void)
 static void draw_dialog(void)
 {
     static const char *const pd[] = { "X", "CONTINUAR", 0 };
+    static const char *const po[] = { "X", "ESCOLHER", "O", "SAIR", 0 };
     ui_modo(suave(dlg_blend * 2.0f), 0, 0);
     ui_grad(0, 620, 1280, 90, cor(7, 9, 13, 0), cor(7, 9, 13, 0), cor(7, 9, 13, 200), cor(7, 9, 13, 200));
     ui_grad(0, 710, 1280, 186, cor(7, 9, 13, 200), cor(7, 9, 13, 200), cor(7, 9, 13, 238), cor(7, 9, 13, 238));
     ui_texto(150, 690, 27, dlg_who >= 0 ? vil[dlg_who].name : "BJORN", UC_OURO, 0, 0.18f);
     ui_fio(150, 716, 980, cor_a(UC_TINTA, 0.5f), 0.0f, 0.4f);
     ui_losango(150, 716, 5, UC_OURO2);
-    ui_paragrafo(150, 752, 980, 30, 38, dlg_lines[dlg_i], UC_TINTA, 0.02f, -1);
-    ui_ajuda(1130, 852, 1, pd);
+    if (dlg_opt) {
+        int i;
+        for (i = 0; i < opt_n; i++) {
+            float y = 742.0f + 34.0f * (float)i;
+            int sel = i == opt_sel;
+            if (sel) { ui_faixa(140, y - 15, 640, 32, cor_a(UC_TINTA, 0.15f), 0.4f, 0.6f); ui_losango(166, y, 6, UC_OURO2); }
+            ui_texto(192, y, 27, opt_label[i], sel ? UC_BRANCO : C_MEIA, 0, 0.03f);
+        }
+        ui_ajuda(1130, 852, 1, po);
+    } else {
+        ui_paragrafo(150, 752, 980, 30, 38, dlg_lines[dlg_i], UC_TINTA, 0.02f, -1);
+        ui_ajuda(1130, 852, 1, pd);
+    }
     ui_modo(1, 0, 0);
 }
 
