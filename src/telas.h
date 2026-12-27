@@ -343,7 +343,7 @@ static void draw_hud(void)
         const Villager *v = &vil[near_villager()];
         sprintf(buf, "FALAR COM %s, %s", v->name, v->role);
         hud_acao(buf);
-    } else if (c >= 0) hud_acao("ABRIR BAÚ");
+    } else if (c >= 0 || enc_near_chest()) hud_acao("ABRIR BAÚ");
     else if (near_axe()) hud_acao("PEGAR O MACHADO DE ERIK");
     for (i = 0; i < world_sign_count(); i++) {           /* placas da estrada: o nome aparece na tabua de perto */
         V3 p;

@@ -8,6 +8,7 @@
 #include "render.h"
 #include "tex.h"
 #include "world.h"
+#include "road.h"
 #include "ui.h"
 #include "models.h"
 #include "skin.h"
@@ -133,7 +134,7 @@ typedef struct {
     float glint;                  /* brilho na arma um instante antes do golpe */
 } Enemy;
 /* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto */
-enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8 };
+enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_ENC = 16 };   /* EF_ENC: reserva dos encontros aleatorios */
 enum { CEM_BURIED, CEM_UP, CEM_KILLED };
 #define RISE_T   2.9f         /* duracao dos clipes de tools/build_rise.py e o instante do impacto */
 #define SLAM_T   1.6f
@@ -521,6 +522,15 @@ static const char *dlg_lines[6];
 static int dlg_n, dlg_i, dlg_after;
 /* opcoes de dialogo: menu de escolha antes da resposta do NPC */
 static int dlg_opt, opt_n, opt_sel, opt_quest;
+/* encontros aleatorios na estrada (ver encounters_update, depois de talk_villager) */
+enum { ENC_NONE, ENC_VIAJANTE, ENC_MATILHA, ENC_NEVOA, ENC_CARROCA, ENC_CACADOR, ENC_ACAMPAMENTO };
+static int enc_type, enc_person, enc_done, enc_foes[4], enc_nfoes;
+static float enc_x, enc_z, enc_cd = 75.0f, enc_check, enc_t, enc_chest_x, enc_chest_z, enc_chest_yaw;
+static float enc_cart_x, enc_cart_z, enc_cart_yaw;      /* carroca do carroceiro */
+static float enc_rock_x, enc_rock_z, enc_rock_yaw;      /* pedra em que o cacador ferido se encosta */
+static int enc_chest_on, enc_chest_opened;
+static void enc_reward(int type);
+static void talk_encounter(void);
 static const char *opt_label[4];
 static const char *opt_resp[4][5];
 static int opt_resp_n[4], opt_after[4], opt_kind[4];   /* kind: 0 resposta, 1 despedir, 2 loja, 3 missao da vila */
@@ -901,6 +911,9 @@ void game_init(void)
             add_enemy(EN_DRAUGR, 100.0f, 100.0f, 0);
             en[n_en - 1].fl = EF_NIGHT; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f;
         }
+        /* reserva dos encontros aleatorios: mortos e escondidos ate um evento na estrada */
+        for (i = 0; i < 4; i++) { add_enemy(EN_WOLF, 60.0f, 60.0f, 0); en[n_en - 1].fl = EF_ENC; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f; }
+        for (i = 0; i < 2; i++) { add_enemy(EN_DRAUGR, 60.0f, 60.0f, 0); en[n_en - 1].fl = EF_ENC; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f; }
         add_quiet = 0;
     }
 
@@ -1074,6 +1087,7 @@ static void dialog_finished(void)
         dlg_who = -1;
         return;
     }
+    if (dlg_after >= 60 && dlg_after < 70) { enc_reward(dlg_after - 60); dlg_who = -1; return; }
     dlg_who = -1;
     switch (dlg_after) {
     case 1:
@@ -1450,7 +1464,10 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
     e->slam = 0.0f;
     enemy_drop(e);
     e->stun_t = e->open_t = 0.0f; e->poise = 0.0f;
-    skin_play(&e->sa, CLIP_DEATH, 1, 1.0f);
+    /* clipe de gente dura 2,4 s (caia em camera lenta); o de bicho, ~1,0 s. Acelera so a queda:
+       corpo no chao em ~0,6-0,9 s, assentado ate ~1 s; os 12 s de corpo nao mudam */
+    skin_play(&e->sa, CLIP_DEATH, 1, kinds[e->type].beast ? 1.6f : e->boss ? 2.4f : 2.6f);
+    skin_fade(&e->sa, 0.08f);
     e->dead_t = 0.0f;
     if (e->fl & EF_CEM) {
         e->cem = CEM_KILLED;
@@ -2986,6 +3003,7 @@ static void update_enemies(float dt)
             body_slide(&e->x, &e->z, &e->vx, &e->vz, 0.4f, dt);
             e->y = world_height(e->x, e->z);
         }
+        if (!e->alive && (e->fl & EF_ENC)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }   /* reserva de encontro: so volta num evento */
         if (!e->alive && (e->fl & EF_NIGHT)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }   /* volta pelo night_draugr() */
         if (!e->alive && (e->fl & EF_CEM)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }     /* cemetery_update() */
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
@@ -3374,7 +3392,8 @@ static void open_chest(int i)
 enum { SHOP_NONE, SHOP_STORE, SHOP_SMITH, SHOP_TAVERN };
 #define FACE_KEEP 99.0f
 #define MAX_STOPS 8
-#define MAX_VIL 12
+#define MAX_VIL 13
+#define ENC_VIL 12          /* viajante dos encontros aleatorios (um morador a mais, escondido ate o evento) */
 
 typedef struct {
     float x, z, wait;    /* wait = 0: so passa pelo ponto */
@@ -3705,6 +3724,13 @@ static void villagers_init(void)
         }
     }
 
+    /* viajante dos encontros aleatorios: fica escondido longe ate um evento coloca-lo na estrada */
+    v = add_vil("VIAJANTE", "DA ESTRADA", 0, SHOP_NONE);
+    v->hair = CB_LONGO; v->hcol = 0; v->beard = BA_CURTA; v->iris = 1; v->skin = skin_vals[0]; v->pal = pal_sven;
+    v->outfit = OUTFIT_HUNTER;
+    v->stops[0] = mk_stop(wp(60.0f, 60.0f), 9999.0f, CLIP_FOLD, 0.0f);
+    v->nstops = 1;
+
     for (i = 0; i < n_vil; i++) {
         SkinLook l;
         unsigned parts = (1u << HP_HEAD) | vil[i].extra;
@@ -3972,7 +3998,9 @@ static void villagers_update(float dt)
     int i;
     for (i = 0; i < n_vil; i++) {
         Villager *v = &vil[i];
-        const SkinModel *m = vil_model(v);
+        const SkinModel *m;
+        if (i == ENC_VIL && !enc_person) continue;
+        m = vil_model(v);
         const Stop *s = &v->stops[v->cur];
         float dp = dist2d(pl.x, pl.z, v->x, v->z);
         int talking = (state == ST_DIALOG || state == ST_SHOP) && dlg_who == i;
@@ -3988,7 +4016,19 @@ static void villagers_update(float dt)
             if (near_now && !v->was_near && v->arrived && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
             v->was_near = near_now;
         }
-        if (v->greet_t > 0.0f) {
+        if (i == ENC_VIL && enc_type == ENC_CACADOR) {
+            /* cacador ferido: sentado encostado na pedra, sem levantar nem para conversar.
+               A pose e o instante sentado do clipe de queda (1,2 s), respirando devagar
+               entre 1,15 s e 1,25 s (o tronco sobe e desce um pouco) */
+            float face = s->face;
+            if (talking || dp < 5.0f)
+                face = s->face + clampf(wrap_angle(atan2f(pl.x - v->x, pl.z - v->z) - s->face), -0.55f, 0.55f);
+            v->yaw = turn_to(v->yaw, face, 1.1f * dt);
+            skin_play(&v->sa, CLIP_DOWN, 0, 0.0f);
+            v->sa.prev = CLIP_DOWN;
+            v->sa.blend = 1.0f;
+            v->sa.t = 1.20f + 0.05f * sinf(gtime * 1.5f);
+        } else if (v->greet_t > 0.0f) {
             /* acenando: vira para quem cumprimenta (jogador ou o vizinho do encontro) */
             const Stop *gs = &v->stops[v->cur];
             float tx = pl.x, tz = pl.z;
@@ -4058,10 +4098,11 @@ static void villagers_update(float dt)
         if (getenv("VILPOS") && host_frame == atoi(getenv("VILPOS")))
             printf("VIL %s %.2f %.2f %.2f yaw %.2f clip %d\n", v->name, v->x, world_height(v->x, v->z), v->z, v->yaw, v->sa.clip);
 #endif
-        /* o jogador nao atravessa os moradores */
+        /* o jogador nao atravessa os moradores (o cacador sentado ocupa mais chao) */
         {
             float dx = pl.x - v->x, dz = pl.z - v->z, d = sqrtf(dx * dx + dz * dz);
-            if (d < 0.7f && d > 1e-3f && state == ST_PLAY) { pl.x = v->x + dx / d * 0.7f; pl.z = v->z + dz / d * 0.7f; }
+            float rr = i == ENC_VIL && enc_type == ENC_CACADOR ? 0.95f : 0.7f;
+            if (d < rr && d > 1e-3f && state == ST_PLAY) { pl.x = v->x + dx / d * rr; pl.z = v->z + dz / d * rr; }
         }
     }
 }
@@ -4102,8 +4143,10 @@ static void draw_shadows(void)
     int i;
     if (state != ST_TITLE) draw_shadow(pl.x, pl.z, 0.55f, 110);
     for (i = 0; i < n_vil; i++)
-        if (vil[i].variant >= 0) draw_shadow(vil[i].x, vil[i].z, 0.5f, 100);
+        if (vil[i].variant >= 0 && (i != ENC_VIL || enc_person)) draw_shadow(vil[i].x, vil[i].z, 0.5f, 100);
     draw_shadow(npc_x, npc_z, 0.5f, 100);
+    if (enc_type == ENC_CARROCA) draw_shadow(enc_cart_x, enc_cart_z, 1.7f, 90);
+    if (enc_type == ENC_CACADOR) draw_shadow(enc_rock_x, enc_rock_z, 0.85f, 90);
     for (i = 0; i < MAX_EN; i++)
         if (en[i].alive) {
             float k = en[i].rise > 0.0f ? clampf(1.3f - en[i].rise * en[i].rise_k * 0.6f, 0.0f, 1.0f) : 1.0f;      /* saindo da terra */
@@ -4162,11 +4205,15 @@ static void draw_villagers(void)
     struct { int i; const void *tex; float d; } ls[MAX_VIL + 1], t;
     int i, k, n = 0;
     for (i = -1; i < n_vil; i++) {
-        float x = i < 0 ? npc_x : vil[i].x, z = i < 0 ? npc_z : vil[i].z;
+        float x, z;
+        if (i == ENC_VIL && !enc_person) continue;
+        x = i < 0 ? npc_x : vil[i].x; z = i < 0 ? npc_z : vil[i].z;
         int var = i < 0 ? npc_var : vil[i].variant;
         V3 o = v3(x, world_height(x, z), z);
         if (!skin_variant_ready(var) || dist2d(pl.x, pl.z, x, z) > 60.0f) continue;
-        if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), 1.2f) || cam_in_body(o, 1.0f)) continue;
+        /* o cacador sentado: a camera do dialogo fica perto da origem dele (o corpo se estende para tras), mas ele nao some */
+        if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), 1.2f) ||
+            (cam_in_body(o, 1.0f) && !(i == ENC_VIL && enc_type == ENC_CACADOR))) continue;
         t.i = i; t.tex = skin_variant_tex(var); t.d = r_view_dist(o);
         for (k = n++; k > 0 && (ls[k - 1].tex > t.tex || (ls[k - 1].tex == t.tex && ls[k - 1].d > t.d)); k--) ls[k] = ls[k - 1];
         ls[k] = t;
@@ -4180,7 +4227,9 @@ static int near_villager(void)
     int i, best = -1;
     float bd = 2.6f;
     for (i = 0; i < n_vil; i++) {
-        float d = dist2d(pl.x, pl.z, vil[i].x, vil[i].z);
+        float d;
+        if (i == ENC_VIL && !enc_person) continue;
+        d = dist2d(pl.x, pl.z, vil[i].x, vil[i].z);
         if (d < bd) { bd = d; best = i; }
     }
     return best;
@@ -4341,6 +4390,7 @@ static void talk_quest(int q, Villager *v, int k)
 static void talk_villager(int i)
 {
     Villager *v = &vil[i];
+    if (i == ENC_VIL) { talk_encounter(); return; }
     int k = v->talks++;
     dlg_who = i;
     if (v->greet_t <= 0.0f && (k == 0 || v->greet_cd <= 0.0f)) vil_greet(v);
@@ -4404,6 +4454,280 @@ static void talk_villager(int i)
     }
     options_begin();
 }
+
+
+/* ------------------------------------------------------------------ */
+/* encontros aleatorios nas estradas entre as vilas                    */
+/* Um evento por vez, longe das vilas, com descanso longo entre eles.  */
+/* Reaproveita o viajante (ENC_VIL), inimigos mortos ja sem corpo e o  */
+/* bau existente; carroca e pedra sao procedurais (models.c).         */
+/* Falas sem voz (o SONS.PAK esta                                     */
+/* quase cheio: 1,78 MB de 2 MB do SPU2)                               */
+/* ------------------------------------------------------------------ */
+
+static void enc_end(float cd)
+{
+    Villager *v = &vil[ENC_VIL];
+    enc_type = ENC_NONE; enc_person = 0; enc_done = 0; enc_nfoes = 0;
+    enc_chest_on = 0; enc_chest_opened = 0;
+    enc_cd = cd;
+    v->x = v->stops[0].x = 60.0f; v->z = v->stops[0].z = 60.0f;
+    v->stops[0].clip = CLIP_FOLD; v->arrived = 1; v->wait_t = 9999.0f; v->cur = 0;
+}
+
+static void enc_reward(int type)
+{
+    if (enc_done) return;
+    enc_done = 1; enc_t = 0.0f;
+    switch (type) {
+    case ENC_VIAJANTE:
+        pl.gold += 25; pl.potions++;
+        msg_push("O viajante agradece: +25 ouro, +1 poção de cura");
+        gain_xp(15);
+        break;
+    case ENC_CARROCA:
+        pl.gold += 40; pl.arrows += 10;
+        msg_push("Carga salva: +40 ouro, +10 flechas");
+        gain_xp(20);
+        break;
+    case ENC_CACADOR:
+        pl.spots += 2;
+        msg_push("O caçador agradece: +2 poções de vigor");
+        gain_xp(20);
+        break;
+    default: break;
+    }
+}
+
+/* conversa com a pessoa do encontro (opcoes; a ajuda recompensa no fim do dialogo) */
+static void talk_encounter(void)
+{
+    dlg_who = ENC_VIL;
+    switch (enc_type) {
+    case ENC_CARROCA:
+        opt_set(0, "Ajudar com a roda", 0, 60 + ENC_CARROCA, 2,
+                "A roda quebrou e os lobos rondam a carga desde cedo.",
+                "Você tem força de sobra. Segura aqui comigo...", 0, 0, 0);
+        opt_set(1, "O que leva na carga?", 0, 0, 2,
+                "Lã, sal e flechas para as vilas do vale.",
+                "Se eu não chegar, Pedrafria fica sem sal no inverno.", 0, 0, 0);
+        break;
+    case ENC_CACADOR:
+        opt_set(0, "Tratar o ferimento", 0, 60 + ENC_CACADOR, 2,
+                "Um lobo me pegou a perna. Não consigo andar até a vila.",
+                "Isso... amarra forte. Obrigado, viajante.", 0, 0, 0);
+        opt_set(1, "O que aconteceu?", 0, 0, 2,
+                "A matilha desceu da mata. Algo empurra os lobos para as estradas.",
+                "E à noite ouvi meu nome na névoa. Não respondi.", 0, 0, 0);
+        break;
+    default:   /* viajante / peregrino */
+        opt_set(0, "Ouvir a história", 0, 60 + ENC_VIAJANTE, 3,
+                "Venho de Brumafunda. Lá a névoa nunca sobe do chão.",
+                "Um velho me disse: quem chama seu nome na névoa não é gente.",
+                "Toma esta poção. Estrada boa para você.", 0, 0);
+        opt_set(1, "Notícias da estrada?", 0, 0, 2,
+                "Lobos nas estradas e mortos fora dos túmulos.",
+                "Dizem que um amuleto mantinha os mortos dormindo.", 0, 0, 0);
+        break;
+    }
+    opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
+    opt_n = 3;
+    options_begin();
+}
+
+/* reaproveita um inimigo generico morto e ja sem corpo (nada de inimigo novo na memoria) */
+static int enc_spawn_enemy(int type, float x, float z)
+{
+    int i;
+    for (i = 0; i < n_en; i++) {
+        Enemy *e = &en[i];
+        if (e->type != type || e->alive || e->boss || e->qtag || (e->fl && e->fl != EF_ENC)) continue;
+        if (e->dead_t <= CORPSE_T) continue;              /* corpo ainda no chao: nao teleporta */
+        e->x = e->homex = e->wx = x; e->z = e->homez = e->wz = z;
+        e->y = world_height(x, z);
+        e->lvl = region_level(x, z);
+        e->maxhp = e->hp = (type == EN_WOLF ? 34.0f : 62.0f) * (1.0f + 0.4f * (float)(e->lvl - 1));
+        enemy_fresh(e);
+        e->aggro = 1; e->alert = 20.0f;
+        e->yaw = atan2f(pl.x - x, pl.z - z);
+        skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
+        return i;
+    }
+    return -1;
+}
+
+static int enc_place_person(int type, float x, float z, float yaw)
+{
+    Villager *v = &vil[ENC_VIL];
+    enc_person = 1;
+    v->name = type == ENC_CARROCA ? "CARROCEIRO" : type == ENC_CACADOR ? "CAÇADOR" : "VIAJANTE";
+    v->role = type == ENC_CARROCA ? "DA ESTRADA" : type == ENC_CACADOR ? "FERIDO" : "PEREGRINO";
+    v->x = v->stops[0].x = x; v->z = v->stops[0].z = z;
+    v->yaw = v->stops[0].face = yaw;
+    v->stops[0].clip = type == ENC_CACADOR ? CLIP_DOWN : CLIP_FOLD;
+    v->stops[0].wait = 9999.0f;
+    v->cur = 0; v->arrived = 1; v->wait_t = 9999.0f; v->talks = 0; v->greet_t = 0.0f;
+    v->greet_cd = type == ENC_CACADOR ? 9999.0f : 0.0f;   /* ferido nao acena em pe */
+    skin_play(&v->sa, v->stops[0].clip, 1, 1.0f);
+    return 1;
+}
+
+static int enc_start(int type, float x, float z, float dx, float dz)
+{
+    float yaw = atan2f(-dx, -dz);          /* de frente para quem vem pela estrada */
+    int i, n;
+    enc_type = type; enc_x = x; enc_z = z; enc_done = 0; enc_t = 0.0f; enc_nfoes = 0;
+    enc_chest_on = 0; enc_chest_opened = 0;
+    switch (type) {
+    case ENC_MATILHA:
+        n = 3 + (ernd() < 0.5f ? 1 : 0);
+        for (i = 0; i < n; i++) {
+            float a = (float)i * 1.7f;
+            int k = enc_spawn_enemy(EN_WOLF, x + sinf(a) * 4.0f, z + cosf(a) * 4.0f);
+            if (k >= 0) enc_foes[enc_nfoes++] = k;
+        }
+        if (!enc_nfoes) return 0;
+        notice_show("UIVOS NA ESTRADA!");
+        sfx_at(SFX_LOBO_ROSNA, x, world_height(x, z) + 0.6f, z, 90);
+        return 1;
+    case ENC_NEVOA:
+        for (i = 0; i < 2; i++) {
+            int k = enc_spawn_enemy(EN_DRAUGR, x + (i ? 3.5f : -3.5f) * dz, z - (i ? 3.5f : -3.5f) * dx);
+            if (k >= 0) { enc_foes[enc_nfoes++] = k; fx_smoke(v3(en[k].x, en[k].y + 1.0f, en[k].z), 1.2f, 80); }
+        }
+        if (!enc_nfoes) return 0;
+        notice_show("UMA VOZ CHAMA SEU NOME NA NÉVOA...");
+        sfx_at(SFX_ZUMBI_GEME, x, world_height(x, z) + 1.2f, z, 85);
+        return 1;
+    case ENC_ACAMPAMENTO:
+        enc_chest_on = 1;
+        enc_chest_x = x; enc_chest_z = z; enc_chest_yaw = yaw;
+        msg_push("Um acampamento abandonado na beira da estrada");
+        return 1;
+    case ENC_CARROCA:
+        /* carroca ao lado da estrada, varais para a frente; a roda quebrada (+x local) fica
+           virada para a estrada, onde o carroceiro espera */
+        enc_cart_x = x - dz * 2.3f; enc_cart_z = z + dx * 2.3f;
+        enc_cart_yaw = atan2f(dx, dz);
+        enc_chest_on = 1;                  /* a carga da carroca, no chao atras dela */
+        enc_chest_x = enc_cart_x - dx * 1.9f; enc_chest_z = enc_cart_z - dz * 1.9f;
+        enc_chest_yaw = enc_cart_yaw + 0.4f;
+        msg_push("Alguém pede ajuda na estrada");
+        return enc_place_person(type, x, z, yaw);
+    case ENC_CACADOR: {
+        /* sentado na beira da estrada, encostado numa pedra atras dele */
+        float px = x + dz * 1.9f, pz = z - dx * 1.9f;
+        enc_rock_x = px + dx * 0.98f; enc_rock_z = pz + dz * 0.98f;   /* atras das costas dele (a pose sentada se estende para tras) */
+        enc_rock_yaw = yaw + 0.4f;
+        msg_push("Alguém ferido na beira da estrada");
+        return enc_place_person(type, px, pz, yaw);
+    }
+    default:
+        msg_push("Um viajante na estrada");
+        return enc_place_person(type, x, z, yaw);
+    }
+}
+
+static int enc_near_chest(void)
+{
+    return enc_chest_on && !enc_chest_opened && enc_type == ENC_ACAMPAMENTO &&
+           dist2d(pl.x, pl.z, enc_chest_x, enc_chest_z) < 2.4f;
+}
+
+static void enc_open_chest(void)
+{
+    enc_chest_opened = 1; enc_done = 1; enc_t = 0.0f;
+    pl.gold += 45; pl.potions++; pl.mpots++;
+    msg_push("Baú do acampamento: +45 ouro, +1 cura, +1 magia");
+    gain_xp(25);
+    spawn_particles(v3(enc_chest_x, world_height(enc_chest_x, enc_chest_z) + 0.8f, enc_chest_z),
+                    10, col(255, 220, 90), 3.0f);
+    pl.yaw = atan2f(enc_chest_x - pl.x, enc_chest_z - pl.z);
+}
+
+static void encounters_update(float dt)
+{
+    float dpl;
+    if (enc_type != ENC_NONE) {
+        dpl = dist2d(pl.x, pl.z, enc_x, enc_z);
+        enc_t += dt;
+        if (enc_type == ENC_CARROCA && dpl < 8.0f) {
+            /* colisao simples: caixa da cacamba e das rodas (os varais ficam livres) */
+            float c = cosf(enc_cart_yaw), s = sinf(enc_cart_yaw);
+            float dx = pl.x - enc_cart_x, dz = pl.z - enc_cart_z;
+            float lx = dx * c - dz * s, lz = dx * s + dz * c;
+            float px = clampf(lx, -1.0f, 1.0f), pz = clampf(lz, -1.15f, 1.15f);
+            float ex = lx - px, ez = lz - pz, d = sqrtf(ex * ex + ez * ez);
+            if (d < 0.45f) {
+                if (d < 1e-4f) {
+                    if (1.0f - fabsf(lx) < 1.15f - fabsf(lz)) lx = (lx < 0 ? -1.45f : 1.45f);
+                    else lz = (lz < 0 ? -1.60f : 1.60f);
+                } else { lx = px + ex / d * 0.45f; lz = pz + ez / d * 0.45f; }
+                pl.x = enc_cart_x + lx * c + lz * s;
+                pl.z = enc_cart_z - lx * s + lz * c;
+            }
+        }
+        if (enc_type == ENC_CACADOR) {
+            float dx = pl.x - enc_rock_x, dz = pl.z - enc_rock_z, d = sqrtf(dx * dx + dz * dz);
+            if (d < 0.95f && d > 1e-3f) { pl.x = enc_rock_x + dx / d * 0.95f; pl.z = enc_rock_z + dz / d * 0.95f; }
+        }
+        if (enc_type == ENC_ACAMPAMENTO && !enc_done && fxr() < dt * 3.0f)
+            fx_smoke(v3(enc_x + 1.2f, world_height(enc_x, enc_z) + 0.4f, enc_z + 0.8f), 0.8f, 55);
+        if ((enc_type == ENC_MATILHA || enc_type == ENC_NEVOA) && !enc_done) {
+            int i, vivos = 0;
+            for (i = 0; i < enc_nfoes; i++) if (en[enc_foes[i]].alive) vivos++;
+            if (!vivos) {
+                enc_done = 1; enc_t = 0.0f;
+                if (enc_type == ENC_MATILHA) { pl.gold += 30; msg_push("Estrada livre: +30 ouro"); gain_xp(30); }
+                else { pl.potions++; msg_push("A névoa se cala: +1 poção de cura"); gain_xp(40); }
+            }
+        }
+        /* acabou e o jogador se afastou, ou ele foi embora sem resolver: limpa sem teleportar na frente */
+        if ((enc_done && (dpl > 26.0f || enc_t > 25.0f)) || (!enc_done && dpl > 95.0f))
+            enc_end(150.0f + ernd() * 120.0f);
+        return;
+    }
+    if (state != ST_PLAY) return;
+#ifdef HOST_BUILD
+    {   /* teste/captura: ENC=1..6 forca o encontro a frente do jogador */
+        extern int host_frame;
+        const char *fe = getenv("ENC");
+        if (fe && host_frame > 240) {
+            float x = pl.x + sinf(pl.yaw) * 16.0f, z = pl.z + cosf(pl.yaw) * 16.0f;
+            if (!enc_start(atoi(fe), x, z, sinf(pl.yaw), cosf(pl.yaw))) enc_type = ENC_NONE;
+            return;
+        }
+    }
+#endif
+    if (enc_cd > 0.0f) { enc_cd -= dt; return; }
+    enc_check -= dt;
+    if (enc_check > 0.0f) return;
+    enc_check = 6.0f;
+    /* so na estrada, bem longe das vilas (120 m) e do cemiterio, sem luta em andamento */
+    if (world_village_dist(pl.x, pl.z) < 120.0f) return;
+    if (dist2d(pl.x, pl.z, CEM_X, CEM_Z) < 45.0f) return;
+    if (road_dist(pl.x, pl.z) > 5.0f) return;
+    if (ernd() > 0.45f) return;
+    {
+        int r, br = -1, type;
+        float bd = 1e9f, bs = 0.0f, x, z, dx, dz, sgn;
+        for (r = 0; r < 3; r++) {
+            float d, s;
+            if (road_coords(r, pl.x, pl.z, &d, &s) && fabsf(d) < bd) { bd = fabsf(d); br = r; bs = s; }
+        }
+        if (br < 0) return;
+        road_at(br, bs, &x, &z, &dx, &dz);
+        sgn = sinf(pl.yaw) * dx + cosf(pl.yaw) * dz >= 0.0f ? 1.0f : -1.0f;
+        road_at(br, bs + sgn * 30.0f, &x, &z, &dx, &dz);
+        dx *= sgn; dz *= sgn;
+        if (world_village_dist(x, z) < 120.0f || dist2d(x, z, CEM_X, CEM_Z) < 42.0f) return;
+        if (world_height(x, z) < W_WATER + 0.5f) return;
+        type = 1 + (int)(ernd() * 6.0f);
+        if (type == ENC_NEVOA && night_k() < 0.25f && ernd() < 0.7f) type = ENC_MATILHA;  /* nevoa prefere a noite */
+        if (!enc_start(type, x, z, dx, dz)) { enc_type = ENC_NONE; enc_cd = 30.0f; }
+    }
+}
+
 
 static void update_cloth(float dt)
 {
@@ -4726,8 +5050,10 @@ void game_update(const Input *in, float dt)
         if (pp != cur_place) { if (pp >= 0) notice_show(world_place_name(pp)); cur_place = pp; }
     }
     villagers_update(dt);
+    encounters_update(dt);
     if ((pressed & BTN_CROSS) && !cross_dodge) {
         int c = near_chest(), v = near_villager();
+        if (enc_near_chest()) { enc_open_chest(); return; }
         if (near_npc()) { talk_npc(); return; }
         if (v >= 0) { talk_villager(v); return; }
         if (c >= 0) open_chest(c);
@@ -5195,6 +5521,18 @@ static void draw_combat_fx(void)
 static void draw_chests(void)
 {
     int i;
+    if (enc_type == ENC_CARROCA) {          /* carroca do carroceiro, ao lado da estrada */
+        V3 o = v3(enc_cart_x, world_height(enc_cart_x, enc_cart_z), enc_cart_z);
+        if (r_sphere_visible(v3(o.x, o.y + 0.7f, o.z), 2.6f)) mdl_cart(o, enc_cart_yaw);
+    }
+    if (enc_type == ENC_CACADOR) {          /* pedra em que o cacador ferido se encosta */
+        V3 o = v3(enc_rock_x, world_height(enc_rock_x, enc_rock_z), enc_rock_z);
+        if (r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.2f)) mdl_rock(o, enc_rock_yaw, 0.85f);
+    }
+    if (enc_chest_on) {
+        V3 o = v3(enc_chest_x, world_height(enc_chest_x, enc_chest_z), enc_chest_z);
+        if (r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.0f)) mdl_chest(o, enc_chest_yaw, enc_chest_opened);
+    }
     for (i = 0; i < NCHEST; i++) {
         const Chest *c = &chests[i];
         V3 o = v3(c->x, c->y, c->z);
