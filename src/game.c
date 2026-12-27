@@ -134,7 +134,7 @@ typedef struct {
     float glint;                  /* brilho na arma um instante antes do golpe */
 } Enemy;
 /* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto */
-enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_ENC = 16 };   /* EF_ENC: reserva dos encontros aleatorios */
+enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_ENC = 16, EF_CAVE = 32 };   /* EF_ENC: reserva dos encontros; EF_CAVE: lobos da caverna */
 enum { CEM_BURIED, CEM_UP, CEM_KILLED };
 #define RISE_T   2.9f         /* duracao dos clipes de tools/build_rise.py e o instante do impacto */
 #define SLAM_T   1.6f
@@ -861,11 +861,20 @@ void game_init(void)
     { int k; for (k = 0; k < 40; k++) villagers_stream(); }   /* moradores perto do inicio ja prontos */
 
     n_en = 0;
-    add_enemy(EN_WOLF, 514.0f, 510.0f, 0);
-    add_enemy(EN_WOLF, 521.0f, 523.0f, 0);
-    add_enemy(EN_WOLF, 527.0f, 506.0f, 0);
-    add_enemy(EN_WOLF, 512.0f, 534.0f, 0);
-    add_enemy(EN_WOLF, 533.0f, 518.0f, 0);
+    {   /* lobos da primeira missao: nascem dentro da caverna na mata ao sul, perto do rio,
+           e saem pela boca ate os pontos de ronda (homex/homez); mortos, voltam a sair de la */
+        static const float ronda[5][2] = { {494,574}, {500,594}, {486,586}, {496,562}, {512,596} };
+        static const float dentro[5][2] = { {513.5f,580.8f}, {515.0f,582.6f}, {512.5f,583.4f}, {510.5f,581.4f}, {514.2f,581.8f} };
+        int i;
+        for (i = 0; i < 5; i++) {
+            add_enemy(EN_WOLF, dentro[i][0], dentro[i][1], 0);
+            en[n_en - 1].homex = en[n_en - 1].wx = ronda[i][0];
+            en[n_en - 1].homez = en[n_en - 1].wz = ronda[i][1];
+            en[n_en - 1].wander_t = 30.0f;      /* nao sorteia outro destino antes de sair */
+            en[n_en - 1].yaw = -1.5708f;        /* de frente para a boca (oeste) */
+            en[n_en - 1].fl = EF_CAVE;
+        }
+    }
     {   /* cemiterio: todos enterrados, um em cada cova marcada, e o chefe no tumulo do fundo (cemetery_update) */
         V3 p;
         float a;
@@ -990,13 +999,13 @@ static void talk_npc(void)
         opt_set(0, "Sobre os lobos", 0, 1, 3,
             "Viajante, que bom ver um rosto novo em Pedrafria.",
             "Lobos famintos descem da floresta e atacam os rebanhos.",
-            "Cace três deles na mata a leste. Depois, conto dos mortos.", 0, 0);
+            "Cace três deles na mata ao sul, perto do rio. Depois, conto dos mortos.", 0, 0);
         opt_set(1, "Sobre os mortos", 0, 0, 1,
             "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
         break;
     case 1:
         opt_set(0, "Sobre os lobos", 0, 0, 1,
-            "Ainda ouço os uivos. Faltam lobos na mata a leste.", 0, 0, 0, 0);
+            "Ainda ouço os uivos. Faltam lobos na mata ao sul, perto do rio.", 0, 0, 0, 0);
         opt_set(1, "Sobre os mortos", 0, 0, 1,
             "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
         break;
@@ -2968,8 +2977,7 @@ static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float s
 }
 
 /* fade do corpo morto: nos ultimos 2 s ele escurece virando cinza (tinta que a VU1 e o EE ja aplicam;
-   nao ha alfa por personagem no motor) e dissolve em faiscas douradas que sobem, para nao sumir de
-   uma vez aos CORPSE_T */
+   nao ha alfa por personagem no motor) e dissolve, para nao sumir de uma vez aos CORPSE_T */
 #define CORPSE_FADE 2.0f
 static float corpse_fade(const Enemy *e)
 {
@@ -2977,50 +2985,6 @@ static float corpse_fade(const Enemy *e)
     if (e->alive || e->dead_t <= CORPSE_T - CORPSE_FADE) return 0.0f;
     t = clampf((e->dead_t - (CORPSE_T - CORPSE_FADE)) / CORPSE_FADE, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);   /* suave nas pontas */
-}
-
-/* faiscas douradas subindo do corpo inteiro (espalhadas ao longo dele, conforme o tipo);
-   boost acelera a subida (baforada final). Particulas aditivas FX_GLOW, custo baixo */
-static void fx_ash_sparks(const Enemy *e, int n, float boost)
-{
-    float s = sinf(e->yaw), c = cosf(e->yaw);
-    float len = e->boss ? 1.15f : e->type == EN_BEAR ? 1.05f : e->type == EN_WOLF ? 0.65f : 0.85f;
-    float wid = e->type == EN_BEAR ? 0.50f : e->type == EN_WOLF ? 0.30f : 0.35f;
-    int k;
-    for (k = 0; k < n; k++) {
-        float along = rsym(len), side = rsym(wid);
-        V3 p = v3(e->x + s * along + c * side, e->y + 0.18f + fxr() * 0.40f, e->z + c * along - s * side);
-        V3 v = v3(rsym(0.22f), (0.65f + fxr() * 0.95f) * boost, rsym(0.22f));
-        Particle *q = fx(p, v, 0.75f + fxr() * 0.75f, 0.045f + fxr() * 0.055f, -0.018f, -0.35f,
-                         col(255, 226, 150), col(255, 128, 28), FX_GLOW, 1, 128);
-        q->drag = 0.35f;
-        q->kind = 1;   /* acende e apaga devagar */
-        if (k % 6 == 0) {   /* brasa maior e suave por baixo das faiscas */
-            Particle *g = fx(p, v3(v.x * 0.5f, v.y * 0.55f, v.z * 0.5f), 0.9f + fxr() * 0.6f,
-                             0.16f + fxr() * 0.08f, -0.05f, -0.25f, col(255, 190, 90), col(230, 100, 25),
-                             FX_GLOW, 1, 52);
-            g->drag = 0.35f;
-            g->kind = 1;
-        }
-    }
-}
-
-/* cinzas do morto-vivo dissolvendo; chamar depois de dead_t += dt (prev = valor antes) */
-static void corpse_fx(Enemy *e, float prev, float dt)
-{
-    float fade, want;
-    int n;
-    if (e->type != EN_DRAUGR) return;   /* faiscas douradas so dos mortos-vivos; os outros so dissolvem (cinza) */
-    if (e->dead_t <= CORPSE_T - CORPSE_FADE || dist2d(pl.x, pl.z, e->x, e->z) > 45.0f) return;
-    if (prev <= CORPSE_T && e->dead_t > CORPSE_T) {          /* sumiu: ultima subida de faiscas cobre o corte */
-        fx_ash_sparks(e, 42, 1.45f);
-        return;
-    }
-    fade = corpse_fade(e);
-    want = dt * (16.0f + 60.0f * fade);                      /* cada vez mais faiscas conforme dissolve */
-    n = (int)want;
-    if (fxr() < want - (float)n) n++;
-    if (n > 0) fx_ash_sparks(e, n, 0.85f + 0.5f * fade);
 }
 
 static void update_enemies(float dt)
@@ -3049,19 +3013,26 @@ static void update_enemies(float dt)
             body_slide(&e->x, &e->z, &e->vx, &e->vz, 0.4f, dt);
             e->y = world_height(e->x, e->z);
         }
-        if (!e->alive && (e->fl & EF_ENC)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }   /* reserva de encontro: so volta num evento */
-        if (!e->alive && (e->fl & EF_NIGHT)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }   /* volta pelo night_draugr() */
-        if (!e->alive && (e->fl & EF_CEM)) { float pv = e->dead_t; e->dead_t += dt; corpse_fx(e, pv, dt); continue; }     /* cemetery_update() */
+        if (!e->alive && (e->fl & EF_ENC)) { e->dead_t += dt; continue; }   /* reserva de encontro: so volta num evento */
+        if (!e->alive && (e->fl & EF_NIGHT)) { e->dead_t += dt; continue; }   /* volta pelo night_draugr() */
+        if (!e->alive && (e->fl & EF_CEM)) { e->dead_t += dt; continue; }     /* cemetery_update() */
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
             if (dist2d(pl.x, pl.z, e->x, e->z) < 10.0f && state == ST_PLAY) { e->fl &= ~EF_SLEEP; rise_start(e, 1.2f); }
             continue;
         }
-        if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & EF_HOME))) {
-            float pv = e->dead_t;
+        if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & (EF_HOME | EF_CAVE)))) {
             e->dead_t += dt;
-            corpse_fx(e, pv, dt);
             e->home_t -= dt;
-            if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
+            if (e->fl & EF_CAVE) {   /* volta a sair da caverna, longe dos olhos do jogador */
+                if (e->home_t <= 0.0f && dist2d(pl.x, pl.z, CAVE_X, CAVE_Z) > 55.0f) {
+                    static const float dentro[5][2] = { {513.5f,580.8f}, {515.0f,582.6f}, {512.5f,583.4f}, {510.5f,581.4f}, {514.2f,581.8f} };
+                    int q = i < 5 ? i : 0;
+                    e->x = dentro[q][0]; e->z = dentro[q][1]; e->y = world_height(e->x, e->z);
+                    e->wx = e->homex; e->wz = e->homez; e->wander_t = 30.0f; e->yaw = -1.5708f;
+                    enemy_fresh(e);
+                    skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
+                }
+            } else if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
                 e->x = e->homex; e->z = e->homez; e->y = world_height(e->x, e->z);
                 enemy_fresh(e);
                 skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
@@ -3074,9 +3045,7 @@ static void update_enemies(float dt)
         }
         if (e->leap > 0.0f) { leap_step(e, dt); continue; }
         if (!e->alive) {
-            float pv = e->dead_t;
             e->dead_t += dt;
-            corpse_fx(e, pv, dt);
             { float noite = night_k();
             if (!e->boss && !e->qtag && e->dead_t > CORPSE_T + (e->type == EN_DRAUGR ? 4.0f - 3.0f * noite : 4.0f)) {
                 float x = 85.0f + rnd() * 854.0f, z = 85.0f + rnd() * 854.0f;   /* longe da cordilheira */
@@ -3205,12 +3174,17 @@ static void update_enemies(float dt)
                 if (e->boss) { V3 p = world_cem_point(0.0f, -4.6f); e->wx = p.x; e->wz = p.z; }      /* na frente do tumulo */
             }
             dx = e->wx - e->x; dz = e->wz - e->z;
+            if ((e->fl & EF_CAVE) && e->x > CAVE_X - 4.0f && fabsf(e->z - CAVE_Z) < 4.0f) {
+                dx = (CAVE_X - 7.0f) - e->x; dz = CAVE_Z - e->z;   /* primeiro sai pela boca */
+            }
             d = sqrtf(dx * dx + dz * dz);
             if (d > 0.6f) {
                 float s = kinds[e->type].wander;
+                int saindo = (e->fl & EF_CAVE) && e->x > CAVE_X - 7.5f && fabsf(e->z - CAVE_Z) < 4.0f;
+                if (saindo) s = 2.6f;
                 e->yaw = turn_to(e->yaw, atan2f(dx, dz), 3.0f * dt);
                 move_body(&e->x, &e->z, dx / d * s * dt, dz / d * s * dt, 0.5f);
-                e->move = 0.4f;
+                e->move = saindo ? 1.0f : 0.4f;
             }
         }
         e->anim += e->move * dt * (kinds[e->type].beast ? 12.0f : 6.0f);
@@ -3353,6 +3327,20 @@ static void update_projectiles(float dt)
         for (k = 0; k < nc; k++) {
             acc_c[k] += dt * 1.1f;
             while (acc_c[k] >= 1.0f) { acc_c[k] -= 1.0f; fx_smoke(cp[k], 1.3f, 58); }
+        }
+        /* nevoa leve e fria saindo da boca da caverna dos lobos, rente ao chao */
+        if (dist2d(pl.x, pl.z, CAVE_X, CAVE_Z) < 42.0f) {
+            static float acc_mist;
+            acc_mist += dt * 1.3f;
+            while (acc_mist >= 1.0f) {
+                Particle *q;
+                acc_mist -= 1.0f;
+                q = fx(v3(CAVE_X - 1.2f + rsym(0.8f), CAVE_Y + 0.35f + fxr() * 0.7f, CAVE_Z + rsym(1.7f)),
+                       v3(-0.35f - fxr() * 0.25f, 0.05f + fxr() * 0.08f, rsym(0.12f)),
+                       3.2f + fxr() * 1.6f, 0.55f + fxr() * 0.4f, 0.35f, -0.02f,
+                       col(120, 128, 130), col(142, 150, 152), FX_SMOKE, 0, 30);
+                q->kind = 1;
+            }
         }
     }
     for (i = 0; i < MAX_PT; i++) {
@@ -5451,7 +5439,7 @@ static void draw_enemy(int i)
     const Enemy *e = &en[i];
     V3 o = v3(e->x, e->y, e->z);
     float sc = e->boss ? 1.3f : 1.0f;
-    float fade = corpse_fade(e);            /* 0 = corpo inteiro; 1 = cinza, dissolvendo em faiscas */
+    float fade = corpse_fade(e);            /* 0 = corpo inteiro; 1 = cinza, dissolvendo */
     Col ash = col(30, 26, 22);              /* cinza escura: o corpo escurece antes de sumir */
     o.y -= 0.12f * fade * fade;             /* assenta so 12 cm virando cinza (nao e o afundamento antigo) */
     if (!e->alive) {

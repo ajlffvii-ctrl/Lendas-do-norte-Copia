@@ -18,6 +18,7 @@ enum {
     TX_CLOUDS,              /* nuvens: indice = opacidade (desenhadas com mistura, logo depois do ceu) */
     TX_TREEIMP,             /* arvores e arbusto de longe vistos de lado (2x2 quadros), com recorte */
     TX_FX,       /* atlas de particulas 2x2 (fogo, fumaca, brilho, sangue), com alfa */
+    TX_CAVEROCK, /* rocha da caverna dos lobos, da foto de referencia do Antonio (tools/make_cave_texture.py) */
     TX_OUTFIT,   /* roupa que o heroi esta usando: 256x256 trocada na hora (plat_tex_set), sem mipmap */
     TX_NPC,      /* roupa do morador ou bandido sendo desenhado: 256x256 com mipmaps (plat_outfit_npc) */
     TX_NPCFAR,   /* a mesma vaga vista a partir do nivel de 128x128 (quem esta longe) */

@@ -84,6 +84,8 @@ void r_tex_alt(int tex, float tiles_per_m);
 /* triangulo do mundo com iluminacao plana */
 void r_tri(V3 a, V3 b, V3 c, Col color, int flags);
 void r_quad(V3 a, V3 b, V3 c, V3 d, Col color, int flags);
+/* triangulo com cor e normal por vertice (superficies organicas sem facetas duras) */
+void r_tri_smooth(V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, Col ca, Col cb, Col cc, int flags);
 
 /* caixa: centro da base (x,y,z), meia-largura hx, meia-profundidade hz, altura h, giro yaw */
 void r_box(V3 base, float hx, float hz, float h, float yaw, Col color, int flags);

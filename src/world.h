@@ -36,6 +36,17 @@ const char *world_sign_label(int i, V3 *p);
 #define TAVERN_Z  532.5f
 #define LAKE_X    534.0f
 #define LAKE_Z    540.0f
+/* caverna dos lobos da primeira missao, dentro da mata fechada ao sul de Pedrafria,
+   perto da saida do rio: boca virada para oeste (-x), tunel curto para leste;
+   o chao da boca fica em CAVE_Y */
+#define CAVE_X    506.0f
+#define CAVE_Z    582.0f
+#define CAVE_Y    7.3f
+/* mata fechada ao sul/sudoeste de Pedrafria (centro e raios da mancha) */
+#define GROVE_X   456.0f
+#define GROVE_Z   558.0f
+#define GROVE_RX  46.0f
+#define GROVE_RZ  34.0f
 
 enum {
     OB_PINE, OB_ROCK, OB_STUMP, OB_BUSH,      /* natureza (trees.h) */

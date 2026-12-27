@@ -565,6 +565,42 @@ void r_quad(V3 a, V3 b, V3 c, V3 d, Col color, int flags)
     r_tri(a, c, d, color, flags);
 }
 
+void r_tri_smooth(V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, Col ca, Col cb, Col cc, int flags)
+{
+    VV va, vb, vc;
+    V3 p;
+    Col f;
+    emis_draw = flags & RF_EMISSIVE;
+    if (!capturing && cur_tex && plat_tex0(cur_tex)) {
+        /* superficie organica com textura (caverna): a textura modula a cor de cada
+           vertice (musgo, manchas), sem neblina na cor -- o GS faz pela distancia */
+        float uv[6];
+        va.x = a.x; va.y = a.y; va.z = a.z; vb.x = b.x; vb.y = b.y; vb.z = b.z; vc.x = c.x; vc.y = c.y; vc.z = c.z;
+        tri_uv(&va, &vb, &vc, uv);
+        p = r_to_view(a); va.x = p.x; va.y = p.y; va.z = p.z;
+        p = r_to_view(b); vb.x = p.x; vb.y = p.y; vb.z = p.z;
+        p = r_to_view(c); vc.x = p.x; vc.y = p.y; vc.z = p.z;
+        f = light(ca, na, flags); va.r = f.r; va.g = f.g; va.b = f.b;
+        f = light(cb, nb, flags); vb.r = f.r; vb.g = f.g; vb.b = f.b;
+        f = light(cc, nc, flags); vc.r = f.r; vc.g = f.g; vc.b = f.b;
+        va.u = uv[0]; va.v = uv[1]; vb.u = uv[2]; vb.v = uv[3]; vc.u = uv[4]; vc.v = uv[5];
+        r_vv_prep(&va); r_vv_prep(&vb); r_vv_prep(&vc);
+        r_tri_view_tex(&va, &vb, &vc, cur_tex);
+        emis_draw = 0;
+        return;
+    }
+    p = r_to_view(a); va.x = p.x; va.y = p.y; va.z = p.z;
+    p = r_to_view(b); vb.x = p.x; vb.y = p.y; vb.z = p.z;
+    p = r_to_view(c); vc.x = p.x; vc.y = p.y; vc.z = p.z;
+    f = r_apply_fog(light(ca, na, flags), va.z); va.r = f.r; va.g = f.g; va.b = f.b;
+    f = r_apply_fog(light(cb, nb, flags), vb.z); vb.r = f.r; vb.g = f.g; vb.b = f.b;
+    f = r_apply_fog(light(cc, nc, flags), vc.z); vc.r = f.r; vc.g = f.g; vc.b = f.b;
+    va.u = va.v = vb.u = vb.v = vc.u = vc.v = 0.0f;
+    if (!capturing) { r_vv_prep(&va); r_vv_prep(&vb); r_vv_prep(&vc); }
+    r_tri_view(&va, &vb, &vc);
+    emis_draw = 0;
+}
+
 void r_box(V3 base, float hx, float hz, float h, float yaw, Col color, int flags)
 {
     V3 p[8];
