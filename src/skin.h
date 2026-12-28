@@ -106,6 +106,9 @@ typedef enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_ATTACK, CLIP_DEATH, CLIP_HIT
                CLIP_DG_IDLE, CLIP_DG1, CLIP_DG2, CLIP_DG3,
                /* arco na mao: parado em guarda, andando, trotando, correndo; sacar e guardar; parado descansando (sem inimigo por perto) */
                CLIP_BW_IDLE, CLIP_BW_WALK, CLIP_BW_RUN, CLIP_BW_SPRINT, CLIP_BW_DRAW, CLIP_BW_STOW, CLIP_BW_RELAX,
+               /* girar no lugar (tools/build_turn.py, Mixamo): o clipe fica de frente e o jogo gira o
+                  personagem pelo angulo do quadril (turn_theta_* em clip_data.c), pes plantados */
+               CLIP_TURN_R, CLIP_TURN_L,
                CLIP_COUNT } SkinClipId;
 
 /* estado de animacao de uma instancia, com transicao suave entre clipes */

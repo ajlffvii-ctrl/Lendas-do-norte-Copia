@@ -519,6 +519,9 @@ static void save_probe(void);
 
 /* NPC */
 static float npc_x, npc_z, npc_yaw;
+/* girar no lugar com a animacao (CLIP_TURN_*): t = tempo no clipe, yaw0 = direcao ao comecar */
+typedef struct { float t, yaw0; int clip; } TurnState;
+static TurnState npc_turn;
 
 /* dialogo */
 static const char *dlg_lines[6];
@@ -3388,6 +3391,7 @@ typedef struct {
     float blink_t;               /* tempo ate a proxima piscada (negativo: piscando) */
     float talk_t, mouth_t, mouth_tg;   /* falando ainda por talk_t s; proxima silaba; abertura alvo */
     SkinAnim sa;
+    TurnState turn;
 } Villager;
 
 static Villager vil[MAX_VIL];
@@ -3895,6 +3899,46 @@ static void villagers_stream(void)
     }
 }
 
+/* girar no lugar: toca CLIP_TURN_L/R e gira o yaw pelo angulo do quadril do clipe
+   (turn_theta_* em clip_data.c, milirradianos a cada 100 ms), pes plantados.
+   Devolve 1 enquanto esta girando (quem chama nao mexe no yaw nem no clipe).
+   Giros grandes encadeiam o clipe (cada um cobre ~37 graus). */
+extern const short turn_theta_r[23], turn_theta_l[23];
+#define TURN_DUR 2.2f
+#define TURN_SPEED 2.2f   /* trecho de ~37 graus em ~1 s: giro de 180 em ~5 s */
+static float turn_theta_at(int clip, float t)
+{
+    const short *th = clip == CLIP_TURN_L ? turn_theta_l : turn_theta_r;
+    float f = clampf(t, 0.0f, TURN_DUR) * 10.0f;
+    int i = (int)f;
+    if (i > 21) i = 21;
+    return ((float)th[i] + ((float)th[i + 1] - (float)th[i]) * (f - (float)i)) * 0.001f;
+}
+static int turn_step(TurnState *ts, SkinAnim *sa, float *yaw, float face, float dt, float thresh)
+{
+    float diff = wrap_angle(face - *yaw);
+    if (ts->clip) {
+        ts->t += dt * TURN_SPEED;
+        if (ts->t >= TURN_DUR) {
+            *yaw = wrap_angle(ts->yaw0 + turn_theta_at(ts->clip, TURN_DUR));
+            ts->clip = 0;
+            diff = wrap_angle(face - *yaw);
+        } else {
+            *yaw = wrap_angle(ts->yaw0 + turn_theta_at(ts->clip, ts->t));
+            return 1;
+        }
+    }
+    if (fabsf(diff) > thresh) {
+        ts->clip = diff > 0.0f ? CLIP_TURN_L : CLIP_TURN_R;
+        ts->t = 0.0f;
+        ts->yaw0 = *yaw;
+        skin_play(sa, ts->clip, 1, TURN_SPEED);
+        skin_fade(sa, 0.12f);
+        return 1;
+    }
+    return 0;
+}
+
 static void villagers_update(float dt)
 {
     int i;
@@ -3924,8 +3968,10 @@ static void villagers_update(float dt)
             v->greet_t -= dt;
             v->yaw = turn_to(v->yaw, atan2f(tx - v->x, tz - v->z), 4.0f * dt);
         } else if (talking) {
-            v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 4.0f * dt);
-            skin_play(&v->sa, state == ST_SHOP ? CLIP_RIDLE : CLIP_CHAT, 0, 1.0f);
+            if (!turn_step(&v->turn, &v->sa, &v->yaw, atan2f(pl.x - v->x, pl.z - v->z), dt, 0.45f)) {
+                v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 4.0f * dt);
+                skin_play(&v->sa, state == ST_SHOP ? CLIP_RIDLE : CLIP_CHAT, 0, 1.0f);
+            }
         } else if (!v->arrived) {
             /* andando ate o proximo ponto */
             float dx = s->x - v->x, dz = s->z - v->z, d = sqrtf(dx * dx + dz * dz);
@@ -3936,6 +3982,8 @@ static void villagers_update(float dt)
                 v->meet_t = 0.0f;
             } else if (blocked) {
                 skin_play(&v->sa, CLIP_RIDLE, 0, 1.0f);   /* o jogador esta no caminho: espera */
+            } else if (v->turn.clip || fabsf(wrap_angle(atan2f(dx, dz) - v->yaw)) > 0.9f) {
+                turn_step(&v->turn, &v->sa, &v->yaw, atan2f(dx, dz), dt, 0.35f);
             } else {
                 float sp = 1.25f, ox = v->x, oz = v->z;
                 v->yaw = turn_to(v->yaw, atan2f(dx, dz), 5.0f * dt);
@@ -3953,6 +4001,9 @@ static void villagers_update(float dt)
             float face = s->face == FACE_KEEP ? v->yaw : s->face;
             int waiting_partner = s->meet >= 0 && !vil_at_meet(i, s->meet) && v->meet_t < 15.0f;
             if (near_pl) face = atan2f(pl.x - v->x, pl.z - v->z);
+            if (turn_step(&v->turn, &v->sa, &v->yaw, face, dt, 0.35f)) {
+                /* girando no lugar: sem trocar o clipe; o tempo de espera nao corre */
+            } else {
             v->yaw = turn_to(v->yaw, face, 3.0f * dt);
             if (s->clip == CLIP_FOLD) skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
             else if (s->clip == CLIP_TALK && (waiting_partner || near_pl)) skin_play(&v->sa, CLIP_RIDLE, 0, 1.0f);
@@ -3969,6 +4020,7 @@ static void villagers_update(float dt)
                 v->met = 0;
                 v->best_d = 1e9f;
                 v->stuck_t = 0.0f;
+            }
             }
         }
         }
@@ -4459,7 +4511,7 @@ static void animate(float dt)
         }
         npc_near = near_now;
         if (npc_greet_t > 0.0f) npc_greet_t -= dt;
-        else skin_play(&npc_sa, state == ST_DIALOG && dlg_who < 0 ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
+        else if (!npc_turn.clip) skin_play(&npc_sa, state == ST_DIALOG && dlg_who < 0 ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
     }
     skin_update(&npc_sa, &skin_hero_m, dt);
     mouth_step(&npc_talk_t, &npc_mouth_t, &npc_mouth_tg, &npc_sa.jaw, 0, dt);
@@ -4681,7 +4733,8 @@ void game_update(const Input *in, float dt)
             if (dlg_i >= dlg_n) dialog_finished();
             else talk_begin(dlg_lines[dlg_i]);
         }
-        if (dlg_who < 0) npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
+        if (dlg_who < 0 && !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.45f))
+            npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
         villagers_update(dt);
         update_projectiles(dt);
         return;
@@ -4750,7 +4803,8 @@ void game_update(const Input *in, float dt)
     if (pressed & BTN_CIRCLE) { open_equip(); return; }     /* inventario */
 
     /* NPC olha para o jogador quando perto */
-    if (dist2d(pl.x, pl.z, npc_x, npc_z) < 7.0f)
+    if (dist2d(pl.x, pl.z, npc_x, npc_z) < 7.0f &&
+        !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.35f))
         npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 3.0f * dt);
 
     plat_where_game = "INIMIGOS";
