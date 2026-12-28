@@ -482,3 +482,4 @@ void mdl_chest(V3 pos, float yaw, int opened)
     if (opened)
         r_mbox(&m, -0.44f, 0.3f, -0.28f, 0.44f, 0.42f, 0.28f, col(230, 190, 70), RF_EMISSIVE);  /* ouro */
 }
+

@@ -24,12 +24,12 @@ def main():
         m = re.search(r"static const [a-z ]+ %s\[\d+\]\s*=\s*\{(.*?)\};" % name, s, re.S)
         return np.array([typ(v.strip().rstrip("f")) for v in m.group(1).split(",") if v.strip()])
 
-    pos = arr("wolf_l1_pos").reshape(-1, 3)
-    wb = arr("wolf_l1_wb", int).reshape(-1, 2)
-    ww = arr("wolf_l1_ww", int)
-    tri = arr("wolf_l1_tri", int).reshape(-1, 3)
-    colr = arr("wolf_l1_col", int).reshape(-1, 3)
-    flg = arr("wolf_l1_flg", int)
+    pos = arr("wolf_l0_pos").reshape(-1, 3)
+    wb = arr("wolf_l0_wb", int).reshape(-1, 2)
+    ww = arr("wolf_l0_ww", int)
+    tri = arr("wolf_l0_tri", int).reshape(-1, 3)
+    colr = arr("wolf_l0_col", int).reshape(-1, 3)
+    flg = arr("wolf_l0_flg", int)
     dom = np.where(ww >= 128, wb[:, 0], wb[:, 1])
     p = pos.copy()
 

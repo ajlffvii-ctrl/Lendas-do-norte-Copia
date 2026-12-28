@@ -13,12 +13,10 @@ import sys
 
 import numpy as np
 
-import decimate
 import gltf
 
 SCALE = 0.38            # unidades do modelo -> metros do jogo
 FPS = 15.0              # mesmo ritmo dos clipes dos personagens
-LOD_BUDGET = (1400, 550)
 F_FLAT, F_EMIS = 1, 4
 
 # cores por material (o original e um cinza-esverdeado bem escuro; aqui a
@@ -44,6 +42,7 @@ CLIPS = {
     "ATTACK": ("Attack", False),
     "DEATH": ("Death", False),
     "HIT": ("Idle_HitReact_Left", False),
+    "TALK": ("Eating", True),
 }
 
 
@@ -94,7 +93,7 @@ class Wolf:
         self.joints = sk["joints"]
         self.jname = [self.g.name(j) for j in self.joints]
         self.ibm = self.g.acc(sk["inverseBindMatrices"]).reshape(-1, 4, 4).transpose(0, 2, 1)
-        self.anims = self.g.animations()
+        self.anims = {k.split("|")[-1]: v for k, v in self.g.animations().items()}
         # matrizes de skin no repouso: levam o vertice (espaco da malha) ao mundo
         G = self.g.globals({})
         self.rest = np.array([G[j] @ self.ibm[i] for i, j in enumerate(self.joints)])
@@ -185,12 +184,12 @@ def main():
     out = ["/* GERADO por tools/build_wolf.py a partir do lobo do pacote Ultimate\n"
            "   Animated Animals (Quaternius, CC0). Nao editar a mao. */\n#include \"skin.h\""]
 
-    for lod, target in enumerate(LOD_BUDGET):
-        p, t, c4, b, w = decimate.decimate(pos, tris, cols, wb, ww, target)
-        f = np.where(c4[:, 3] > 127, F_FLAT | F_EMIS, F_FLAT)
-        out.append(mesh_c("wolf_l%d" % lod, p, t, c4[:, :3], b, w, f))
-        print("lod%d: %d vertices, %d triangulos" % (lod, len(p), len(t)), file=sys.stderr)
-    out.append("static const SkinPart wolf_parts[1] = { { { &wolf_l0, &wolf_l1 } } };")
+    # modelo original completo, sem simplificar (decisao do Antonio,
+    # 2026-12-28): a mesma malha cheia de perto e de longe
+    f = np.where(cols[:, 3] > 127, F_FLAT | F_EMIS, F_FLAT)
+    out.append(mesh_c("wolf_l0", pos, tris, cols[:, :3], wb, ww, f))
+    print("malha original: %d vertices, %d triangulos" % (len(pos), len(tris)), file=sys.stderr)
+    out.append("static const SkinPart wolf_parts[1] = { { { &wolf_l0, &wolf_l0 } } };")
 
     # clipes: cada um assado uma vez, slots repetidos apontam para o mesmo
     baked = {}
