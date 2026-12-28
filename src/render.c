@@ -565,42 +565,6 @@ void r_quad(V3 a, V3 b, V3 c, V3 d, Col color, int flags)
     r_tri(a, c, d, color, flags);
 }
 
-void r_tri_smooth(V3 a, V3 b, V3 c, V3 na, V3 nb, V3 nc, Col ca, Col cb, Col cc, int flags)
-{
-    VV va, vb, vc;
-    V3 p;
-    Col f;
-    emis_draw = flags & RF_EMISSIVE;
-    if (!capturing && cur_tex && plat_tex0(cur_tex)) {
-        /* superficie organica com textura (caverna): a textura modula a cor de cada
-           vertice (musgo, manchas), sem neblina na cor -- o GS faz pela distancia */
-        float uv[6];
-        va.x = a.x; va.y = a.y; va.z = a.z; vb.x = b.x; vb.y = b.y; vb.z = b.z; vc.x = c.x; vc.y = c.y; vc.z = c.z;
-        tri_uv(&va, &vb, &vc, uv);
-        p = r_to_view(a); va.x = p.x; va.y = p.y; va.z = p.z;
-        p = r_to_view(b); vb.x = p.x; vb.y = p.y; vb.z = p.z;
-        p = r_to_view(c); vc.x = p.x; vc.y = p.y; vc.z = p.z;
-        f = light(ca, na, flags); va.r = f.r; va.g = f.g; va.b = f.b;
-        f = light(cb, nb, flags); vb.r = f.r; vb.g = f.g; vb.b = f.b;
-        f = light(cc, nc, flags); vc.r = f.r; vc.g = f.g; vc.b = f.b;
-        va.u = uv[0]; va.v = uv[1]; vb.u = uv[2]; vb.v = uv[3]; vc.u = uv[4]; vc.v = uv[5];
-        r_vv_prep(&va); r_vv_prep(&vb); r_vv_prep(&vc);
-        r_tri_view_tex(&va, &vb, &vc, cur_tex);
-        emis_draw = 0;
-        return;
-    }
-    p = r_to_view(a); va.x = p.x; va.y = p.y; va.z = p.z;
-    p = r_to_view(b); vb.x = p.x; vb.y = p.y; vb.z = p.z;
-    p = r_to_view(c); vc.x = p.x; vc.y = p.y; vc.z = p.z;
-    f = r_apply_fog(light(ca, na, flags), va.z); va.r = f.r; va.g = f.g; va.b = f.b;
-    f = r_apply_fog(light(cb, nb, flags), vb.z); vb.r = f.r; vb.g = f.g; vb.b = f.b;
-    f = r_apply_fog(light(cc, nc, flags), vc.z); vc.r = f.r; vc.g = f.g; vc.b = f.b;
-    va.u = va.v = vb.u = vb.v = vc.u = vc.v = 0.0f;
-    if (!capturing) { r_vv_prep(&va); r_vv_prep(&vb); r_vv_prep(&vc); }
-    r_tri_view(&va, &vb, &vc);
-    emis_draw = 0;
-}
-
 void r_box(V3 base, float hx, float hz, float h, float yaw, Col color, int flags)
 {
     V3 p[8];
@@ -676,13 +640,8 @@ void r_sky(void)
         plat_tri(&a, &b, &c);
         plat_tri(&a, &c, &d);
     }
-    if (hy < H) {
-        float y0 = hy < 0.0f ? 0.0f : hy;
-        a.x = 0; a.y = y0; b.x = W; b.y = y0; c.x = W; c.y = H; d.x = 0; d.y = H;
-        a.r = b.r = c.r = d.r = fr; a.g = b.g = c.g = d.g = fg; a.b = b.b = c.b = d.b = fb;
-        plat_tri(&a, &b, &c);
-        plat_tri(&a, &c, &d);
-    }
+    /* abaixo do horizonte nao desenha: a limpeza da tela ja e a cor da neblina (plat_begin),
+       e esse quad de tela cheia era so overdraw por baixo do terreno e das casas */
 }
 
 /* paredes de horizonte (anel fechado de n pontos no chao com a altura do topo): cor da neblina, sem tinta
@@ -987,9 +946,11 @@ void r_clouds(float t)
     r_blend = 1;
     for (i = 0; i < N; i++)
         for (j = 0; j < N; j++) {
-            /* visto de baixo */
-            r_tri_view_tex(&g[i][j], &g[i + 1][j], &g[i + 1][j + 1], TX_CLOUDS);
-            r_tri_view_tex(&g[i][j], &g[i + 1][j + 1], &g[i][j + 1], TX_CLOUDS);
+            /* visto de baixo; triangulo com opacidade zero nos tres cantos nem vai ao GS */
+            if (g[i][j].r > 0.0f || g[i + 1][j].r > 0.0f || g[i + 1][j + 1].r > 0.0f)
+                r_tri_view_tex(&g[i][j], &g[i + 1][j], &g[i + 1][j + 1], TX_CLOUDS);
+            if (g[i][j].r > 0.0f || g[i + 1][j + 1].r > 0.0f || g[i][j + 1].r > 0.0f)
+                r_tri_view_tex(&g[i][j], &g[i + 1][j + 1], &g[i][j + 1], TX_CLOUDS);
         }
     r_blend = 0;
 }

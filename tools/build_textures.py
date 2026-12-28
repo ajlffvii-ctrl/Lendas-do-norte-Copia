@@ -54,7 +54,6 @@ TEXTURES = [
     ("ivy", 64, "alpha", 1.0, 110),       # hera que repete sem emenda e musgo
     ("clouds", 128, "cloud", 1.0, 0),     # nuvens (indice = opacidade; paleta branca com alfa)
     ("treeimp", 128, "imp", 1.0, 0),      # arvores e arbusto de longe: a propria arvore vista de lado (4 quadros 64x64)
-    ("caverock", 128, "mod", 1.25, 54),   # rocha da caverna (foto do Antonio); no enum vem depois de TX_FX
 ]
 SEM_USO = {"plank", "shingle", "kplaster"}     # nada no jogo usa mais: a vaga fica vazia e a memoria de video vai para a roupa do heroi
 NMIP = 3     # niveis extras de mipmap (1/2, 1/4, 1/8)
@@ -362,15 +361,12 @@ def main():
     lines.append("const TexImage tex_images[TX_COUNT] = {")
     lines.append("    { 0, 0, 0, 0, { 0, 0, 0 }, 0 },")
     for name, n, _, _, dens in TEXTURES:
-        if name == "caverock":
-            continue   # entra depois do TX_FX, como no enum
         if name in SEM_USO:
             lines.append("    { 0, 0, 0, 0, { 0, 0, 0 }, 0 },   /* %s: sem uso no jogo */" % name)
             continue
         lines.append("    { %d, %d, ti_%s, tp_%s, { ti_%s_m1, ti_%s_m2, ti_%s_m3 }, %.1ff }," %
                      (n, n, name, name, name, name, name, dens))
     lines.append("    { 128, 128, ti_fx, tp_fx, { ti_fx_m1, ti_fx_m2, ti_fx_m3 }, 0.0f },   /* particulas */")
-    lines.append("    { 128, 128, ti_caverock, tp_caverock, { ti_caverock_m1, ti_caverock_m2, ti_caverock_m3 }, 54.0f },   /* rocha da caverna */")
     lines.append("    { 0, 0, 0, 0, { 0, 0, 0 }, 0 },   /* roupa do heroi: trocada por plat_tex_set */")
     lines.append("    { 0, 0, 0, 0, { 0, 0, 0 }, 0 },   /* roupa dos moradores: trocada por plat_outfit_npc */")
     lines.append("    { 0, 0, 0, 0, { 0, 0, 0 }, 0 },")

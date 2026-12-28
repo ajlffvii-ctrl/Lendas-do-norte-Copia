@@ -18,9 +18,5 @@ void mdl_npc(V3 pos, float yaw, const Pose *p);
 void mdl_draugr(V3 pos, float yaw, const Pose *p, int boss);
 void mdl_wolf(V3 pos, float yaw, const Pose *p, int aggro, float lunge);
 void mdl_chest(V3 pos, float yaw, int opened);
-/* carroca medieval de duas rodas (a da direita, +x local, quebrada e torta); frente = +z local (varais) */
-void mdl_cart(V3 pos, float yaw);
-/* pedra grande para encostar (cacar ferido dos encontros) */
-void mdl_rock(V3 pos, float yaw, float s);
 
 #endif

@@ -11,7 +11,7 @@
 
 #define MAX_BONES 72
 #define MAX_VERTS 4096
-#define LOD_FAR   7.5f
+#define LOD_FAR   5.5f
 
 #define POSE_CACHE 16
 /* cache de poses: o mesmo personagem e usado pelo tecido e pelo desenho no mesmo quadro */

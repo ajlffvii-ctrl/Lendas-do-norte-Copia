@@ -16,5 +16,3 @@ krock.png    Quaternius, Medieval Village MegaKit (T_RockTrim)
 kplaster.png Quaternius, Medieval Village MegaKit (T_Plaster)
 
 gain.json e gerado por tools/build_textures.py (ganho de cor das texturas com cor propria).
-
-caverock.png foto de referencia enviada pelo Antonio (boca de caverna), retalho sem emenda gerado por tools/make_cave_texture.py

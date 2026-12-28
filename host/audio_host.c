@@ -20,4 +20,3 @@ void audio_music(int mus)
 void audio_music_volume(int vol) { (void)vol; }
 void audio_update(void) {}
 void audio_debug(char *buf, int len) { snprintf(buf, len, "SOM M%d", cur); }
-

@@ -134,7 +134,7 @@ typedef struct {
     float glint;                  /* brilho na arma um instante antes do golpe */
 } Enemy;
 /* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto */
-enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_ENC = 16, EF_CAVE = 32 };   /* EF_ENC: reserva dos encontros; EF_CAVE: lobos da caverna */
+enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8 };
 enum { CEM_BURIED, CEM_UP, CEM_KILLED };
 #define RISE_T   2.9f         /* duracao dos clipes de tools/build_rise.py e o instante do impacto */
 #define SLAM_T   1.6f
@@ -184,7 +184,7 @@ static int dmg_by_guard;          /* o golpe que esta sendo aplicado veio do gua
 static int n_en;
 #define NCHEST 2
 static Chest chests[NCHEST];
-#define NCAMP_CHEST 3       /* um bau em cada acampamento de bandidos (fora do save, como o do encontro) */
+#define NCAMP_CHEST 3       /* um bau em cada acampamento de bandidos (fora do save) */
 static Chest camp_chests[NCAMP_CHEST];
 static Fireball fb[MAX_FB];
 static Arrow ar[MAX_AR];
@@ -523,20 +523,6 @@ static float npc_x, npc_z, npc_yaw;
 /* dialogo */
 static const char *dlg_lines[6];
 static int dlg_n, dlg_i, dlg_after;
-/* opcoes de dialogo: menu de escolha antes da resposta do NPC */
-static int dlg_opt, opt_n, opt_sel, opt_quest;
-/* encontros aleatorios na estrada (ver encounters_update, depois de talk_villager) */
-enum { ENC_NONE, ENC_VIAJANTE, ENC_MATILHA, ENC_NEVOA, ENC_CARROCA, ENC_CACADOR, ENC_ACAMPAMENTO };
-static int enc_type, enc_person, enc_done, enc_foes[4], enc_nfoes;
-static float enc_x, enc_z, enc_cd = 75.0f, enc_check, enc_t, enc_chest_x, enc_chest_z, enc_chest_yaw;
-static float enc_cart_x, enc_cart_z, enc_cart_yaw;      /* carroca do carroceiro */
-static float enc_rock_x, enc_rock_z, enc_rock_yaw;      /* pedra em que o cacador ferido se encosta */
-static int enc_chest_on, enc_chest_opened;
-static void enc_reward(int type);
-static void talk_encounter(void);
-static const char *opt_label[4];
-static const char *opt_resp[4][5];
-static int opt_resp_n[4], opt_after[4], opt_kind[4];   /* kind: 0 resposta, 1 despedir, 2 loja, 3 missao da vila */
 static void villagers_init(void);
 static void villagers_stream(void);
 static void npc_init(void);
@@ -861,20 +847,11 @@ void game_init(void)
     { int k; for (k = 0; k < 40; k++) villagers_stream(); }   /* moradores perto do inicio ja prontos */
 
     n_en = 0;
-    {   /* lobos da primeira missao: nascem dentro da caverna na mata ao sul, perto do rio,
-           e saem pela boca ate os pontos de ronda (homex/homez); mortos, voltam a sair de la */
-        static const float ronda[5][2] = { {494,574}, {500,594}, {486,586}, {496,562}, {512,596} };
-        static const float dentro[5][2] = { {513.5f,580.8f}, {515.0f,582.6f}, {512.5f,583.4f}, {510.5f,581.4f}, {514.2f,581.8f} };
-        int i;
-        for (i = 0; i < 5; i++) {
-            add_enemy(EN_WOLF, dentro[i][0], dentro[i][1], 0);
-            en[n_en - 1].homex = en[n_en - 1].wx = ronda[i][0];
-            en[n_en - 1].homez = en[n_en - 1].wz = ronda[i][1];
-            en[n_en - 1].wander_t = 30.0f;      /* nao sorteia outro destino antes de sair */
-            en[n_en - 1].yaw = -1.5708f;        /* de frente para a boca (oeste) */
-            en[n_en - 1].fl = EF_CAVE;
-        }
-    }
+    add_enemy(EN_WOLF, 514.0f, 510.0f, 0);
+    add_enemy(EN_WOLF, 521.0f, 523.0f, 0);
+    add_enemy(EN_WOLF, 527.0f, 506.0f, 0);
+    add_enemy(EN_WOLF, 512.0f, 534.0f, 0);
+    add_enemy(EN_WOLF, 533.0f, 518.0f, 0);
     {   /* cemiterio: todos enterrados, um em cada cova marcada, e o chefe no tumulo do fundo (cemetery_update) */
         V3 p;
         float a;
@@ -931,9 +908,6 @@ void game_init(void)
             add_enemy(EN_DRAUGR, 100.0f, 100.0f, 0);
             en[n_en - 1].fl = EF_NIGHT; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f;
         }
-        /* reserva dos encontros aleatorios: mortos e escondidos ate um evento na estrada */
-        for (i = 0; i < 4; i++) { add_enemy(EN_WOLF, 60.0f, 60.0f, 0); en[n_en - 1].fl = EF_ENC; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f; }
-        for (i = 0; i < 2; i++) { add_enemy(EN_DRAUGR, 60.0f, 60.0f, 0); en[n_en - 1].fl = EF_ENC; en[n_en - 1].alive = 0; en[n_en - 1].dead_t = 999.0f; }
         add_quiet = 0;
     }
 
@@ -967,7 +941,6 @@ static void dialog_start(int after)
 {
     float tx = dlg_who >= 0 ? vil_px(dlg_who) : npc_x, tz = dlg_who >= 0 ? vil_pz(dlg_who) : npc_z;
     dlg_i = 0;
-    dlg_opt = 0;
     dlg_after = after;
     state = ST_DIALOG;
     talk_begin(dlg_lines[0]);
@@ -975,75 +948,46 @@ static void dialog_start(int after)
     pl.move = 0.0f;
 }
 
-static void opt_set(int i, const char *label, int kind, int after, int n,
-                    const char *a, const char *b, const char *c, const char *d, const char *e)
-{
-    opt_label[i] = label; opt_kind[i] = kind; opt_after[i] = after; opt_resp_n[i] = n;
-    opt_resp[i][0] = a; opt_resp[i][1] = b; opt_resp[i][2] = c; opt_resp[i][3] = d; opt_resp[i][4] = e;
-}
-static void options_begin(void)
-{
-    float tx = dlg_who >= 0 ? vil_px(dlg_who) : npc_x, tz = dlg_who >= 0 ? vil_pz(dlg_who) : npc_z;
-    dlg_opt = 1; opt_sel = 0; dlg_i = 0; dlg_n = 1;
-    dlg_lines[0] = "O que você quer saber?";
-    state = ST_DIALOG;
-    pl.yaw = atan2f(tx - pl.x, tz - pl.z);
-    pl.move = 0.0f;
-}
-
 static void talk_npc(void)
 {
+    static char line[96];
     dlg_who = -1;
     switch (quest) {
     case 0:
-        opt_set(0, "Sobre os lobos", 0, 1, 3,
-            "Viajante, que bom ver um rosto novo em Pedrafria.",
-            "Lobos famintos descem da floresta e atacam os rebanhos.",
-            "Cace três deles na mata ao sul, perto do rio. Depois, conto dos mortos.", 0, 0);
-        opt_set(1, "Sobre os mortos", 0, 0, 1,
-            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
+        dlg_lines[0] = "Viajante! Que bom ver um rosto novo em Pedrafria.";
+        dlg_lines[1] = "Lobos famintos descem da floresta e atacam nossos rebanhos.";
+        dlg_lines[2] = "Cace três deles e eu lhe pago bem. Eles rondam a mata a leste da vila.";
+        dlg_n = 3; dialog_start(1);
         break;
     case 1:
-        opt_set(0, "Sobre os lobos", 0, 0, 1,
-            "Ainda ouço os uivos. Faltam lobos na mata ao sul, perto do rio.", 0, 0, 0, 0);
-        opt_set(1, "Sobre os mortos", 0, 0, 1,
-            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
+        sprintf(line, "Ainda ouço os uivos... Faltam %d lobos. Procure na mata a leste.", 3 - wolves_killed);
+        dlg_lines[0] = line;
+        dlg_n = 1; dialog_start(0);
         break;
     case 2:
-        opt_set(0, "Contei dos lobos", 0, 3, 5,
-            "Você voltou. Tome estas moedas e duas poções.",
-            "Valdrun não era monstro. Era nosso maior herói.",
-            "Ele temeu ser esquecido e roubou o amuleto dos mortos.",
-            "Morreu abraçado a ele e acordou o primeiro morto.",
-            "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.");
-        opt_set(1, "Quem era Valdrun?", 0, 0, 3,
-            "Valdrun não era monstro. Era nosso maior herói.",
-            "Ele temeu ser esquecido e roubou o amuleto dos mortos.",
-            "Morreu abraçado a ele e acordou o primeiro morto.", 0, 0);
+        dlg_lines[0] = "Você conseguiu! Tome estas moedas e duas poções.";
+        dlg_lines[1] = "Mas há algo pior. No cemitério de Valdrun, a nordeste, os mortos despertaram.";
+        dlg_lines[2] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
+        dlg_lines[3] = "Ele é muito mais forte que os outros e guarda o Amuleto de Valdrun. Traga-o a mim.";
+        dlg_n = 4; dialog_start(3);
         break;
     case 3:
-        opt_set(0, "Sobre o amuleto", 0, 0, 1,
-            "Traga o amuleto das ruínas a nordeste. Eu vi sua luz apagar.", 0, 0, 0, 0);
-        opt_set(1, "Sobre a névoa", 0, 0, 1,
-            "Se ouvir seu nome na névoa, não responda. Nunca responda.", 0, 0, 0, 0);
+        dlg_lines[0] = "O cemitério fica a nordeste. Saia pelo portão leste e siga a placa da estrada.";
+        dlg_lines[1] = "Se o Senhor Draugr erguer os braços, afaste-se: aquele golpe derruba qualquer um.";
+        dlg_n = 2; dialog_start(0);
         break;
     case 4:
-        opt_set(0, "Entregar o amuleto", 0, 5, 2,
-            "O amuleto... Os mortos vão dormir outra vez.",
-            "Ele se lembrava do menino da janela, não é? Obrigado.", 0, 0, 0);
-        opt_set(1, "Sobre Valdrun", 0, 0, 1,
-            "Ele se lembrava do menino da janela, não é? Obrigado.", 0, 0, 0, 0);
+        dlg_lines[0] = "O Amuleto de Valdrun! Agora os mortos voltarão a dormir.";
+        sprintf(line, "Pedrafria lhe deve a vida, %s. Aceite esta recompensa.", heroi());
+        dlg_lines[1] = line;
+        dlg_n = 2; dialog_start(5);
         break;
     default:
-        opt_set(0, "Conversar", 0, 0, 1,
-            "Volte sempre. Pedrafria lembra de quem a salvou.", 0, 0, 0, 0);
-        opt_set(1, "Sobre Pedrafria", 0, 0, 1,
-            "O amuleto... Os mortos vão dormir outra vez.", 0, 0, 0, 0);
+        sprintf(line, "Volte sempre, %s. As portas de Pedrafria estão abertas.", heroi());
+        dlg_lines[0] = line;
+        dlg_n = 1; dialog_start(0);
         break;
     }
-    opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
-    opt_n = 3;
-    options_begin();
 }
 
 static void gain_xp(int amount)
@@ -1107,7 +1051,6 @@ static void dialog_finished(void)
         dlg_who = -1;
         return;
     }
-    if (dlg_after >= 60 && dlg_after < 70) { enc_reward(dlg_after - 60); dlg_who = -1; return; }
     dlg_who = -1;
     switch (dlg_after) {
     case 1:
@@ -3013,26 +2956,16 @@ static void update_enemies(float dt)
             body_slide(&e->x, &e->z, &e->vx, &e->vz, 0.4f, dt);
             e->y = world_height(e->x, e->z);
         }
-        if (!e->alive && (e->fl & EF_ENC)) { e->dead_t += dt; continue; }   /* reserva de encontro: so volta num evento */
         if (!e->alive && (e->fl & EF_NIGHT)) { e->dead_t += dt; continue; }   /* volta pelo night_draugr() */
         if (!e->alive && (e->fl & EF_CEM)) { e->dead_t += dt; continue; }     /* cemetery_update() */
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
             if (dist2d(pl.x, pl.z, e->x, e->z) < 10.0f && state == ST_PLAY) { e->fl &= ~EF_SLEEP; rise_start(e, 1.2f); }
             continue;
         }
-        if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & (EF_HOME | EF_CAVE)))) {
+        if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & EF_HOME))) {
             e->dead_t += dt;
             e->home_t -= dt;
-            if (e->fl & EF_CAVE) {   /* volta a sair da caverna, longe dos olhos do jogador */
-                if (e->home_t <= 0.0f && dist2d(pl.x, pl.z, CAVE_X, CAVE_Z) > 55.0f) {
-                    static const float dentro[5][2] = { {513.5f,580.8f}, {515.0f,582.6f}, {512.5f,583.4f}, {510.5f,581.4f}, {514.2f,581.8f} };
-                    int q = i < 5 ? i : 0;
-                    e->x = dentro[q][0]; e->z = dentro[q][1]; e->y = world_height(e->x, e->z);
-                    e->wx = e->homex; e->wz = e->homez; e->wander_t = 30.0f; e->yaw = -1.5708f;
-                    enemy_fresh(e);
-                    skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
-                }
-            } else if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
+            if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
                 e->x = e->homex; e->z = e->homez; e->y = world_height(e->x, e->z);
                 enemy_fresh(e);
                 skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
@@ -3174,17 +3107,12 @@ static void update_enemies(float dt)
                 if (e->boss) { V3 p = world_cem_point(0.0f, -4.6f); e->wx = p.x; e->wz = p.z; }      /* na frente do tumulo */
             }
             dx = e->wx - e->x; dz = e->wz - e->z;
-            if ((e->fl & EF_CAVE) && e->x > CAVE_X - 4.0f && fabsf(e->z - CAVE_Z) < 4.0f) {
-                dx = (CAVE_X - 7.0f) - e->x; dz = CAVE_Z - e->z;   /* primeiro sai pela boca */
-            }
             d = sqrtf(dx * dx + dz * dz);
             if (d > 0.6f) {
                 float s = kinds[e->type].wander;
-                int saindo = (e->fl & EF_CAVE) && e->x > CAVE_X - 7.5f && fabsf(e->z - CAVE_Z) < 4.0f;
-                if (saindo) s = 2.6f;
                 e->yaw = turn_to(e->yaw, atan2f(dx, dz), 3.0f * dt);
                 move_body(&e->x, &e->z, dx / d * s * dt, dz / d * s * dt, 0.5f);
-                e->move = saindo ? 1.0f : 0.4f;
+                e->move = 0.4f;
             }
         }
         e->anim += e->move * dt * (kinds[e->type].beast ? 12.0f : 6.0f);
@@ -3328,20 +3256,6 @@ static void update_projectiles(float dt)
             acc_c[k] += dt * 1.1f;
             while (acc_c[k] >= 1.0f) { acc_c[k] -= 1.0f; fx_smoke(cp[k], 1.3f, 58); }
         }
-        /* nevoa leve e fria saindo da boca da caverna dos lobos, rente ao chao */
-        if (dist2d(pl.x, pl.z, CAVE_X, CAVE_Z) < 42.0f) {
-            static float acc_mist;
-            acc_mist += dt * 1.3f;
-            while (acc_mist >= 1.0f) {
-                Particle *q;
-                acc_mist -= 1.0f;
-                q = fx(v3(CAVE_X - 1.2f + rsym(0.8f), CAVE_Y + 0.35f + fxr() * 0.7f, CAVE_Z + rsym(1.7f)),
-                       v3(-0.35f - fxr() * 0.25f, 0.05f + fxr() * 0.08f, rsym(0.12f)),
-                       3.2f + fxr() * 1.6f, 0.55f + fxr() * 0.4f, 0.35f, -0.02f,
-                       col(120, 128, 130), col(142, 150, 152), FX_SMOKE, 0, 30);
-                q->kind = 1;
-            }
-        }
     }
     for (i = 0; i < MAX_PT; i++) {
         Particle *p = &pt[i];
@@ -3447,8 +3361,7 @@ static void open_camp_chest(int i)
 enum { SHOP_NONE, SHOP_STORE, SHOP_SMITH, SHOP_TAVERN };
 #define FACE_KEEP 99.0f
 #define MAX_STOPS 8
-#define MAX_VIL 13
-#define ENC_VIL 12          /* viajante dos encontros aleatorios (um morador a mais, escondido ate o evento) */
+#define MAX_VIL 12
 
 typedef struct {
     float x, z, wait;    /* wait = 0: so passa pelo ponto */
@@ -3720,13 +3633,6 @@ static void villagers_init(void)
         }
     }
 
-    /* viajante dos encontros aleatorios: fica escondido longe ate um evento coloca-lo na estrada */
-    v = add_vil("VIAJANTE", "DA ESTRADA", 0, SHOP_NONE);
-    v->hair = CB_LONGO; v->hcol = 0; v->beard = BA_CURTA; v->iris = 1; v->skin = skin_vals[0]; v->pal = pal_sven;
-    v->outfit = OUTFIT_HUNTER;
-    v->stops[0] = mk_stop(wp(60.0f, 60.0f), 9999.0f, CLIP_FOLD, 0.0f);
-    v->nstops = 1;
-
     for (i = 0; i < n_vil; i++) {
         SkinLook l;
         unsigned parts = (1u << HP_HEAD) | vil[i].extra;
@@ -3994,9 +3900,7 @@ static void villagers_update(float dt)
     int i;
     for (i = 0; i < n_vil; i++) {
         Villager *v = &vil[i];
-        const SkinModel *m;
-        if (i == ENC_VIL && !enc_person) continue;
-        m = vil_model(v);
+        const SkinModel *m = vil_model(v);
         const Stop *s = &v->stops[v->cur];
         float dp = dist2d(pl.x, pl.z, v->x, v->z);
         int talking = (state == ST_DIALOG || state == ST_SHOP) && dlg_who == i;
@@ -4012,19 +3916,7 @@ static void villagers_update(float dt)
             if (near_now && !v->was_near && v->arrived && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
             v->was_near = near_now;
         }
-        if (i == ENC_VIL && enc_type == ENC_CACADOR) {
-            /* cacador ferido: sentado encostado na pedra, sem levantar nem para conversar.
-               A pose e o instante sentado do clipe de queda (1,2 s), respirando devagar
-               entre 1,15 s e 1,25 s (o tronco sobe e desce um pouco) */
-            float face = s->face;
-            if (talking || dp < 5.0f)
-                face = s->face + clampf(wrap_angle(atan2f(pl.x - v->x, pl.z - v->z) - s->face), -0.55f, 0.55f);
-            v->yaw = turn_to(v->yaw, face, 1.1f * dt);
-            skin_play(&v->sa, CLIP_DOWN, 0, 0.0f);
-            v->sa.prev = CLIP_DOWN;
-            v->sa.blend = 1.0f;
-            v->sa.t = 1.20f + 0.05f * sinf(gtime * 1.5f);
-        } else if (v->greet_t > 0.0f) {
+        if (v->greet_t > 0.0f) {
             /* acenando: vira para quem cumprimenta (jogador ou o vizinho do encontro) */
             const Stop *gs = &v->stops[v->cur];
             float tx = pl.x, tz = pl.z;
@@ -4094,11 +3986,10 @@ static void villagers_update(float dt)
         if (getenv("VILPOS") && host_frame == atoi(getenv("VILPOS")))
             printf("VIL %s %.2f %.2f %.2f yaw %.2f clip %d\n", v->name, v->x, world_height(v->x, v->z), v->z, v->yaw, v->sa.clip);
 #endif
-        /* o jogador nao atravessa os moradores (o cacador sentado ocupa mais chao) */
+        /* o jogador nao atravessa os moradores */
         {
             float dx = pl.x - v->x, dz = pl.z - v->z, d = sqrtf(dx * dx + dz * dz);
-            float rr = i == ENC_VIL && enc_type == ENC_CACADOR ? 0.95f : 0.7f;
-            if (d < rr && d > 1e-3f && state == ST_PLAY) { pl.x = v->x + dx / d * rr; pl.z = v->z + dz / d * rr; }
+            if (d < 0.7f && d > 1e-3f && state == ST_PLAY) { pl.x = v->x + dx / d * 0.7f; pl.z = v->z + dz / d * 0.7f; }
         }
     }
 }
@@ -4113,7 +4004,7 @@ static void draw_shadow(float x, float z, float rad, int alpha)
     VV g[N + 1][N + 1];
     int i, j;
     V3 cp = r_cam_pos();
-    if (dist2d(x, z, cp.x, cp.z) > 28.0f) return;
+    if (dist2d(x, z, cp.x, cp.z) > 22.0f) return;
     if (!r_sphere_visible(v3(x, world_height(x, z), z), rad)) return;
     for (i = 0; i <= N; i++)
         for (j = 0; j <= N; j++) {
@@ -4139,10 +4030,8 @@ static void draw_shadows(void)
     int i;
     if (state != ST_TITLE) draw_shadow(pl.x, pl.z, 0.55f, 110);
     for (i = 0; i < n_vil; i++)
-        if (vil[i].variant >= 0 && (i != ENC_VIL || enc_person)) draw_shadow(vil[i].x, vil[i].z, 0.5f, 100);
+        if (vil[i].variant >= 0) draw_shadow(vil[i].x, vil[i].z, 0.5f, 100);
     draw_shadow(npc_x, npc_z, 0.5f, 100);
-    if (enc_type == ENC_CARROCA) draw_shadow(enc_cart_x, enc_cart_z, 1.7f, 90);
-    if (enc_type == ENC_CACADOR) draw_shadow(enc_rock_x, enc_rock_z, 0.85f, 90);
     for (i = 0; i < MAX_EN; i++)
         if (en[i].alive) {
             float k = en[i].rise > 0.0f ? clampf(1.3f - en[i].rise * en[i].rise_k * 0.6f, 0.0f, 1.0f) : 1.0f;      /* saindo da terra */
@@ -4201,15 +4090,11 @@ static void draw_villagers(void)
     struct { int i; const void *tex; float d; } ls[MAX_VIL + 1], t;
     int i, k, n = 0;
     for (i = -1; i < n_vil; i++) {
-        float x, z;
-        if (i == ENC_VIL && !enc_person) continue;
-        x = i < 0 ? npc_x : vil[i].x; z = i < 0 ? npc_z : vil[i].z;
+        float x = i < 0 ? npc_x : vil[i].x, z = i < 0 ? npc_z : vil[i].z;
         int var = i < 0 ? npc_var : vil[i].variant;
         V3 o = v3(x, world_height(x, z), z);
-        if (!skin_variant_ready(var) || dist2d(pl.x, pl.z, x, z) > 60.0f) continue;
-        /* o cacador sentado: a camera do dialogo fica perto da origem dele (o corpo se estende para tras), mas ele nao some */
-        if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), 1.2f) ||
-            (cam_in_body(o, 1.0f) && !(i == ENC_VIL && enc_type == ENC_CACADOR))) continue;
+        if (!skin_variant_ready(var) || dist2d(pl.x, pl.z, x, z) > 50.0f) continue;   /* alem da neblina nao se ve */
+        if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), 1.2f) || cam_in_body(o, 1.0f)) continue;
         t.i = i; t.tex = skin_variant_tex(var); t.d = r_view_dist(o);
         for (k = n++; k > 0 && (ls[k - 1].tex > t.tex || (ls[k - 1].tex == t.tex && ls[k - 1].d > t.d)); k--) ls[k] = ls[k - 1];
         ls[k] = t;
@@ -4223,9 +4108,7 @@ static int near_villager(void)
     int i, best = -1;
     float bd = 2.6f;
     for (i = 0; i < n_vil; i++) {
-        float d;
-        if (i == ENC_VIL && !enc_person) continue;
-        d = dist2d(pl.x, pl.z, vil[i].x, vil[i].z);
+        float d = dist2d(pl.x, pl.z, vil[i].x, vil[i].z);
         if (d < bd) { bd = d; best = i; }
     }
     return best;
@@ -4346,384 +4229,135 @@ static const char *dir_words(float ax, float az, float bx, float bz)
 /* fala de quem da missao: oferta, lembrete, entrega e depois */
 static void talk_quest(int q, Villager *v, int k)
 {
-    (void)v; (void)k;
+    static char l0[96], l1[96];
+    float sx, sz;
+    world_quest_site(q, &sx, &sz);
     switch (q * 4 + sq_state[q]) {
     case SQ_MACHADO * 4 + 0:
-        dlg_lines[0] = "Sou Erik, lenhador. Os lobos me cercaram na mata."; dlg_lines[1] = "Perdi o machado do meu avô na fuga. Traga-o de volta.";
-        dlg_n = 2; dialog_start(40 + q); return;
+        dlg_lines[0] = "Sou Erik, lenhador de Freixal. Ontem os lobos me cercaram na mata.";
+        sprintf(l1, "Na fuga deixei cair o machado do meu avô. Ficou na mata, %s daqui.", dir_words(v->x, v->z, sx, sz));
+        dlg_lines[1] = l1;
+        dlg_lines[2] = "Traga-o de volta e eu pago bem. Ele vale mais que qualquer ouro.";
+        dlg_n = 3; dialog_start(40 + q); return;
     case SQ_MACHADO * 4 + 1:
-        dlg_lines[0] = "O machado do meu avô ficou na mata. Procure por lá."; dlg_n = 1; break;
+        sprintf(l0, "O machado do meu avô... Procure na mata, %s da vila.", dir_words(v->x, v->z, sx, sz));
+        dlg_lines[0] = l0; dlg_n = 1; break;
     case SQ_MACHADO * 4 + 2:
         dlg_lines[0] = "É ele! O machado do meu avô! Obrigado, de verdade.";
-        dlg_n = 1; dialog_start(50 + q); return;
+        dlg_lines[1] = "Tome estas moedas e duas poções. A mata não perdoa quem anda sem.";
+        dlg_n = 2; dialog_start(50 + q); return;
     case SQ_MACHADO * 4 + 3:
-        dlg_lines[0] = "Com esse machado, a lenha rende o dobro."; dlg_n = 1; break;
+        dlg_lines[0] = k % 2 ? "Com o machado do avô a lenha rende o dobro. Freixal agradece."
+                             : "Se passar pela mata, cuidado com os lobos. Eles andam em bando."; dlg_n = 1; break;
     case SQ_LOBOS * 4 + 0:
-        dlg_lines[0] = "Sou Leif, pastor. Uma matilha fez toca perto do pasto."; dlg_lines[1] = "Já perdi cinco ovelhas. Acabe com os lobos, por favor.";
-        dlg_n = 2; dialog_start(40 + q); return;
+        dlg_lines[0] = "Sou Leif, pastor de Ventoalto. Uma matilha fez toca perto do pasto.";
+        dlg_lines[1] = "Já perdi cinco ovelhas, e sozinho não enfrento quatro lobos.";
+        sprintf(l1, "A toca fica entre as pedras, %s da vila. Acabe com eles, por favor.", dir_words(v->x, v->z, sx, sz));
+        dlg_lines[2] = l1;
+        dlg_n = 3; dialog_start(40 + q); return;
     case SQ_LOBOS * 4 + 1:
-        dlg_lines[0] = "Ainda ouço a matilha à noite. Faltam lobos no pasto."; dlg_n = 1; break;
+        sprintf(l0, "Ainda ouço a matilha à noite. Faltam %d lobos, %s da vila.", sq_need[q] - sq_count[q],
+                dir_words(v->x, v->z, sx, sz));
+        dlg_lines[0] = l0; dlg_n = 1; break;
     case SQ_LOBOS * 4 + 2:
-        dlg_lines[0] = "A matilha se foi! Minhas ovelhas dormem em paz.";
-        dlg_n = 1; dialog_start(50 + q); return;
+        dlg_lines[0] = "A matilha se foi! Minhas ovelhas vão dormir em paz.";
+        dlg_lines[1] = "Pegue isto. Ventoalto não esquece quem nos ajuda.";
+        dlg_n = 2; dialog_start(50 + q); return;
     case SQ_LOBOS * 4 + 3:
-        dlg_lines[0] = "Desde que você limpou a toca, nenhuma ovelha sumiu."; dlg_n = 1; break;
+        dlg_lines[0] = k % 2 ? "O vento aqui em cima é frio, mas o pasto é o melhor do norte."
+                             : "Desde que você limpou a toca, não sumiu mais nenhuma ovelha."; dlg_n = 1; break;
     case SQ_TUMULO * 4 + 0:
-        dlg_lines[0] = "Sou Yrsa, curandeira. Algo acordou no túmulo antigo."; dlg_lines[1] = "Mortos saem das covas. Ervas não servem contra eles.";
-        dlg_n = 2; dialog_start(40 + q); return;
+        dlg_lines[0] = "Sou Yrsa, a curandeira. Algo acordou no túmulo antigo da vila.";
+        dlg_lines[1] = "Três mortos saem das covas quando alguém chega perto. Ervas não servem contra eles.";
+        sprintf(l1, "O túmulo fica %s daqui. Destrua os mortos e eu lhe dou meus remédios.", dir_words(v->x, v->z, sx, sz));
+        dlg_lines[2] = l1;
+        dlg_n = 3; dialog_start(40 + q); return;
     case SQ_TUMULO * 4 + 1:
-        dlg_lines[0] = "Ainda há mortos nas covas do túmulo antigo."; dlg_n = 1; break;
+        sprintf(l0, "Ainda há mortos nas covas do túmulo. Faltam %d. Vá %s.", sq_need[q] - sq_count[q], dir_words(v->x, v->z, sx, sz));
+        dlg_lines[0] = l0; dlg_n = 1; break;
     case SQ_TUMULO * 4 + 2:
-        dlg_lines[0] = "Os mortos descansam de novo. Obrigada, viajante.";
-        dlg_n = 1; dialog_start(50 + q); return;
+        dlg_lines[0] = "Sinto que os mortos descansam de novo. Obrigada, viajante.";
+        dlg_lines[1] = "Leve estas poções, feitas com as ervas que só nascem na névoa.";
+        dlg_n = 2; dialog_start(50 + q); return;
     default:
-        dlg_lines[0] = "A névoa guarda segredos. Os mortos, também."; dlg_n = 1; break;
+        dlg_lines[0] = k % 2 ? "Se precisar de cura, já sabe onde me encontrar."
+                             : "A névoa de Brumafunda guarda muitos segredos. Os mortos, também."; dlg_n = 1; break;
     }
     dialog_start(0);
 }
 
-/* falas dos moradores: menu de opcoes (assuntos, loja/missao e despedir) */
+/* falas dos moradores (mudam com a missao e a cada conversa) */
 static void talk_villager(int i)
 {
     Villager *v = &vil[i];
-    if (i == ENC_VIL) { talk_encounter(); return; }
     int k = v->talks++;
     dlg_who = i;
     if (v->greet_t <= 0.0f && (k == 0 || v->greet_cd <= 0.0f)) vil_greet(v);
-    for (k = 0; k < N_SQ; k++) if (sq_giver[k] == i) {
-        opt_quest = k;
-        opt_set(0, "Sobre a missão", 3, 0, 0, 0, 0, 0, 0, 0);
-        if (i == 6) opt_set(1, "Sobre os lobos", 0, 0, 1, "Sou Erik, lenhador. Os lobos me cercaram na mata.", 0, 0, 0, 0);
-        else if (i == 8) opt_set(1, "Sobre as ovelhas", 0, 0, 1, "Sou Leif, pastor. Uma matilha fez toca perto do pasto.", 0, 0, 0, 0);
-        else opt_set(1, "Sobre o túmulo", 0, 0, 1, "Sou Yrsa, curandeira. Algo acordou no túmulo antigo.", 0, 0, 0, 0);
-        opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
-        opt_n = 3;
-        options_begin();
-        return;
-    }
+    for (k = 0; k < N_SQ; k++) if (sq_giver[k] == i) { talk_quest(k, v, v->talks); return; }
+    k = v->talks - 1;
     switch (i) {
-    case 0:
-        opt_set(0, "Sobre armas e mortos", 0, 0, 1, "Espada boa não mata morto, mas quebra osso que é uma beleza.", 0, 0, 0, 0);
-        opt_set(1, "Sobre seu irmão", 0, 0, 1, "Enterrei meu irmão duas vezes. Na segunda, usei a maça.", 0, 0, 0, 0);
+    case 7:   /* Freya */
+        if (sq_state[SQ_MACHADO] == 1) dlg_lines[0] = "Erik ainda procura o machado? Ele correu tanto que nem viu onde caiu.";
+        else dlg_lines[0] = k % 2 ? "Freixal fica na beira da maior mata do norte. Não ande nela à noite."
+                                  : "Bjorn de Pedrafria mandava caçadores para cá. Hoje só vêm os lobos.";
+        dlg_n = 1;
         break;
-    case 1:
-        opt_set(0, "Sobre a vila", 0, 0, 1, "Não durma fora da vila. Meu marido voltou andando, sem falar.", 0, 0, 0, 0);
-        opt_set(1, "Sobre Bjorn", 0, 0, 1, "Bjorn sabe a verdade. A gente fingia que era história de velho.", 0, 0, 0, 0);
+    case 9:   /* Sigrid */
+        if (sq_state[SQ_LOBOS] == 1) dlg_lines[0] = "Leif não dorme desde que a matilha apareceu. Ajude-o, viajante.";
+        else dlg_lines[0] = k % 2 ? "Teço a lã de Ventoalto para as vilas do vale. Pedrafria compra quase tudo."
+                                  : "Dizem que em Brumafunda a névoa nunca sobe. Eu não moraria lá.";
+        dlg_n = 1;
         break;
-    case 2:
-        opt_set(0, "Sobre Valdrun", 0, 0, 1, "Dizem que Valdrun chama os vivos pelo nome na névoa.", 0, 0, 0, 0);
-        opt_set(1, "Sobre Bjorn", 0, 0, 1, "Bjorn viu ele fugir com o amuleto quando era menino.", 0, 0, 0, 0);
+    case 10:  /* Ragnar */
+        if (sq_state[SQ_TUMULO] == 3) dlg_lines[0] = "Os mortos voltaram a dormir. Até a névoa parece mais leve hoje.";
+        else dlg_lines[0] = k % 2 ? "Sou o coveiro de Brumafunda. Há séculos enterramos os mortos no túmulo."
+                                  : "Ultimamente a terra do túmulo anda remexida... não gosto nada disso.";
+        dlg_n = 1;
         break;
-    case 3:
-        opt_set(0, "Sobre as ovelhas", 0, 0, 1, "Os lobos levaram mais duas ovelhas esta noite.", 0, 0, 0, 0);
-        opt_set(1, "Sobre as matilhas", 0, 0, 1, "Algo empurra as matilhas para perto da vila.", 0, 0, 0, 0);
+    case 0:   /* Ulf */
+        if (quest >= 4) dlg_lines[0] = "Dizem que você derrubou o Senhor Draugr! Minha forja é sua.";
+        else if (quest == 3) dlg_lines[0] = "Vai ao cemitério? O Senhor Draugr derruba um homem com dois golpes. Vá de escudo e com o cinto cheio de poções.";
+        else dlg_lines[0] = k % 2 ? "Ferro de Pedrafria, temperado na neve. Não há lâmina melhor no norte."
+                                  : "O aço não mente, viajante. Veja o que tenho na forja.";
+        dlg_n = 1;
         break;
-    case 4:
-        opt_set(0, "Sobre o cemitério", 0, 0, 1, "Os mortos andam no cemitério de Valdrun, dizem.", 0, 0, 0, 0);
-        opt_set(1, "Sobre o amuleto", 0, 0, 1, "Minha avó dizia que o amuleto mantinha os mortos dormindo.", 0, 0, 0, 0);
+    case 1:   /* Ingrid */
+        dlg_lines[0] = k % 2 ? "Uma poção na hora certa salva vidas. Leve algumas antes de sair da vila."
+                             : (CAPES ? "Bem-vindo ao armazém de Pedrafria! Poções, capas e o que mais precisar."
+                                      : "Bem-vindo ao armazém de Pedrafria! Poções, roupas e o que mais precisar.");
+        dlg_n = 1;
         break;
-    case 7:
-        opt_set(0, "Sobre a mata", 0, 0, 1, "Não ande na mata à noite. Os lobos andam em bando.", 0, 0, 0, 0);
-        opt_set(1, "Sobre Pedrafria", 0, 0, 1, "Antes vinham caçadores de Pedrafria. Hoje, só lobos.", 0, 0, 0, 0);
+    case 2:   /* Helga */
+        dlg_lines[0] = "Bem-vindo à Taverna do Javali Dourado! Hidromel, ensopado e cama quente.";
+        if (k % 3 == 1 && !chests[1].opened)
+            dlg_lines[1] = "Ouvi de um caçador que há um baú escondido perto do lago, a sudeste.";
+        else if (k % 3 == 2) dlg_lines[1] = "Bjorn bebe aqui toda noite. Diz que já viu um draugr de perto... duvido!";
+        else dlg_lines[1] = quest >= 5 ? "Hoje a bebida é por conta da casa para quem salvou a vila! Quase..."
+                                       : "Dizem que os mortos andam em Valdrun. Tome um hidromel antes de ir.";
+        dlg_n = 2;
         break;
-    case 9:
-        opt_set(0, "Sobre seu trabalho", 0, 0, 1, "Teço a lã de Ventoalto para as vilas do vale.", 0, 0, 0, 0);
-        opt_set(1, "Sobre Brumafunda", 0, 0, 1, "Em Brumafunda a névoa nunca sobe. Eu não moraria lá.", 0, 0, 0, 0);
+    case 3:   /* Sven */
+        if (quest < 2) dlg_lines[0] = "Os lobos levaram duas ovelhas minhas. Se Bjorn pediu ajuda, é sério.";
+        else dlg_lines[0] = k % 2 ? "Esta terra é dura, mas é nossa. A cevada foi boa este ano."
+                                  : "Desde que você caçou aqueles lobos, minhas ovelhas dormem em paz.";
+        dlg_n = 1;
         break;
-    case 10:
-        opt_set(0, "Sobre o cemitério", 0, 0, 1, "Sou coveiro. A terra do túmulo anda remexida.", 0, 0, 0, 0);
-        opt_set(1, "Sobre os mortos", 0, 0, 1, "Enterramos os mortos, mas eles não querem dormir.", 0, 0, 0, 0);
+    case 4:   /* Astrid */
+        if (quest >= 3 && quest < 5)
+            dlg_lines[0] = "Minha avó dizia que o amuleto de Valdrun mantinha os mortos dormindo.";
+        else dlg_lines[0] = k % 2 ? "Já provou o ensopado da Helga? É o melhor de todo o norte."
+                                  : "Bjorn é o mais velho da vila. Ele lembra até dos tempos de Valdrun.";
+        dlg_n = 1;
         break;
-    default:
-        opt_set(0, "Sobre a ronda", 0, 0, 1, "Vigio a estrada toda noite. Os uivos estão mais perto.", 0, 0, 0, 0);
-        opt_set(1, "Sobre a névoa", 0, 0, 1, "Se ouvir seu nome na névoa, tranque a porta e cale-se.", 0, 0, 0, 0);
-        break;
-    }
-    if (v->shop) {
-        opt_set(2, v->shop == SHOP_SMITH ? "Ver a ferraria" : v->shop == SHOP_STORE ? "Comprar no armazém" : "Pedir na taverna",
-                2, v->shop, 0, 0, 0, 0, 0, 0);
-        opt_set(3, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
-        opt_n = 4;
-    } else {
-        opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
-        opt_n = 3;
-    }
-    options_begin();
-}
-
-
-/* ------------------------------------------------------------------ */
-/* encontros aleatorios nas estradas entre as vilas                    */
-/* Um evento por vez, longe das vilas, com descanso longo entre eles.  */
-/* Reaproveita o viajante (ENC_VIL), inimigos mortos ja sem corpo e o  */
-/* bau existente; carroca e pedra sao procedurais (models.c).         */
-/* Falas sem voz (o SONS.PAK esta                                     */
-/* quase cheio: 1,78 MB de 2 MB do SPU2)                               */
-/* ------------------------------------------------------------------ */
-
-static void enc_end(float cd)
-{
-    Villager *v = &vil[ENC_VIL];
-    enc_type = ENC_NONE; enc_person = 0; enc_done = 0; enc_nfoes = 0;
-    enc_chest_on = 0; enc_chest_opened = 0;
-    enc_cd = cd;
-    v->x = v->stops[0].x = 60.0f; v->z = v->stops[0].z = 60.0f;
-    v->stops[0].clip = CLIP_FOLD; v->arrived = 1; v->wait_t = 9999.0f; v->cur = 0;
-}
-
-static void enc_reward(int type)
-{
-    if (enc_done) return;
-    enc_done = 1; enc_t = 0.0f;
-    switch (type) {
-    case ENC_VIAJANTE:
-        pl.gold += 25; pl.potions++;
-        msg_push("O viajante agradece: +25 ouro, +1 poção de cura");
-        gain_xp(15);
-        break;
-    case ENC_CARROCA:
-        pl.gold += 40; pl.arrows += 10;
-        msg_push("Carga salva: +40 ouro, +10 flechas");
-        gain_xp(20);
-        break;
-    case ENC_CACADOR:
-        pl.spots += 2;
-        msg_push("O caçador agradece: +2 poções de vigor");
-        gain_xp(20);
-        break;
-    default: break;
-    }
-}
-
-/* conversa com a pessoa do encontro (opcoes; a ajuda recompensa no fim do dialogo) */
-static void talk_encounter(void)
-{
-    dlg_who = ENC_VIL;
-    switch (enc_type) {
-    case ENC_CARROCA:
-        opt_set(0, "Ajudar com a roda", 0, 60 + ENC_CARROCA, 2,
-                "A roda quebrou e os lobos rondam a carga desde cedo.",
-                "Você tem força de sobra. Segura aqui comigo...", 0, 0, 0);
-        opt_set(1, "O que leva na carga?", 0, 0, 2,
-                "Lã, sal e flechas para as vilas do vale.",
-                "Se eu não chegar, Pedrafria fica sem sal no inverno.", 0, 0, 0);
-        break;
-    case ENC_CACADOR:
-        opt_set(0, "Tratar o ferimento", 0, 60 + ENC_CACADOR, 2,
-                "Um lobo me pegou a perna. Não consigo andar até a vila.",
-                "Isso... amarra forte. Obrigado, viajante.", 0, 0, 0);
-        opt_set(1, "O que aconteceu?", 0, 0, 2,
-                "A matilha desceu da mata. Algo empurra os lobos para as estradas.",
-                "E à noite ouvi meu nome na névoa. Não respondi.", 0, 0, 0);
-        break;
-    default:   /* viajante / peregrino */
-        opt_set(0, "Ouvir a história", 0, 60 + ENC_VIAJANTE, 3,
-                "Venho de Brumafunda. Lá a névoa nunca sobe do chão.",
-                "Um velho me disse: quem chama seu nome na névoa não é gente.",
-                "Toma esta poção. Estrada boa para você.", 0, 0);
-        opt_set(1, "Notícias da estrada?", 0, 0, 2,
-                "Lobos nas estradas e mortos fora dos túmulos.",
-                "Dizem que um amuleto mantinha os mortos dormindo.", 0, 0, 0);
+    default:  /* Torvald */
+        if (quest >= 5) dlg_lines[0] = "Os mortos voltaram a dormir. Pedrafria lhe deve muito.";
+        else dlg_lines[0] = k % 2 ? "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."
+                                  : "Fique atento, viajante. Eu vigio a estrada e a mata.";
+        dlg_n = 1;
         break;
     }
-    opt_set(2, "Até logo", 1, 0, 0, 0, 0, 0, 0, 0);
-    opt_n = 3;
-    options_begin();
+    dialog_start(v->shop ? 20 + v->shop : 0);
 }
-
-/* reaproveita um inimigo generico morto e ja sem corpo (nada de inimigo novo na memoria) */
-static int enc_spawn_enemy(int type, float x, float z)
-{
-    int i;
-    for (i = 0; i < n_en; i++) {
-        Enemy *e = &en[i];
-        if (e->type != type || e->alive || e->boss || e->qtag || (e->fl && e->fl != EF_ENC)) continue;
-        if (e->dead_t <= CORPSE_T) continue;              /* corpo ainda no chao: nao teleporta */
-        e->x = e->homex = e->wx = x; e->z = e->homez = e->wz = z;
-        e->y = world_height(x, z);
-        e->lvl = region_level(x, z);
-        e->maxhp = e->hp = (type == EN_WOLF ? 34.0f : 62.0f) * (1.0f + 0.4f * (float)(e->lvl - 1));
-        enemy_fresh(e);
-        e->aggro = 1; e->alert = 20.0f;
-        e->yaw = atan2f(pl.x - x, pl.z - z);
-        skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
-        return i;
-    }
-    return -1;
-}
-
-static int enc_place_person(int type, float x, float z, float yaw)
-{
-    Villager *v = &vil[ENC_VIL];
-    enc_person = 1;
-    v->name = type == ENC_CARROCA ? "CARROCEIRO" : type == ENC_CACADOR ? "CAÇADOR" : "VIAJANTE";
-    v->role = type == ENC_CARROCA ? "DA ESTRADA" : type == ENC_CACADOR ? "FERIDO" : "PEREGRINO";
-    v->x = v->stops[0].x = x; v->z = v->stops[0].z = z;
-    v->yaw = v->stops[0].face = yaw;
-    v->stops[0].clip = type == ENC_CACADOR ? CLIP_DOWN : CLIP_FOLD;
-    v->stops[0].wait = 9999.0f;
-    v->cur = 0; v->arrived = 1; v->wait_t = 9999.0f; v->talks = 0; v->greet_t = 0.0f;
-    v->greet_cd = type == ENC_CACADOR ? 9999.0f : 0.0f;   /* ferido nao acena em pe */
-    skin_play(&v->sa, v->stops[0].clip, 1, 1.0f);
-    return 1;
-}
-
-static int enc_start(int type, float x, float z, float dx, float dz)
-{
-    float yaw = atan2f(-dx, -dz);          /* de frente para quem vem pela estrada */
-    int i, n;
-    enc_type = type; enc_x = x; enc_z = z; enc_done = 0; enc_t = 0.0f; enc_nfoes = 0;
-    enc_chest_on = 0; enc_chest_opened = 0;
-    switch (type) {
-    case ENC_MATILHA:
-        n = 3 + (ernd() < 0.5f ? 1 : 0);
-        for (i = 0; i < n; i++) {
-            float a = (float)i * 1.7f;
-            int k = enc_spawn_enemy(EN_WOLF, x + sinf(a) * 4.0f, z + cosf(a) * 4.0f);
-            if (k >= 0) enc_foes[enc_nfoes++] = k;
-        }
-        if (!enc_nfoes) return 0;
-        notice_show("UIVOS NA ESTRADA!");
-        sfx_at(SFX_LOBO_ROSNA, x, world_height(x, z) + 0.6f, z, 90);
-        return 1;
-    case ENC_NEVOA:
-        for (i = 0; i < 2; i++) {
-            int k = enc_spawn_enemy(EN_DRAUGR, x + (i ? 3.5f : -3.5f) * dz, z - (i ? 3.5f : -3.5f) * dx);
-            if (k >= 0) { enc_foes[enc_nfoes++] = k; fx_smoke(v3(en[k].x, en[k].y + 1.0f, en[k].z), 1.2f, 80); }
-        }
-        if (!enc_nfoes) return 0;
-        notice_show("UMA VOZ CHAMA SEU NOME NA NÉVOA...");
-        sfx_at(SFX_ZUMBI_GEME, x, world_height(x, z) + 1.2f, z, 85);
-        return 1;
-    case ENC_ACAMPAMENTO:
-        enc_chest_on = 1;
-        enc_chest_x = x; enc_chest_z = z; enc_chest_yaw = yaw;
-        msg_push("Um acampamento abandonado na beira da estrada");
-        return 1;
-    case ENC_CARROCA:
-        /* carroca ao lado da estrada, varais para a frente; a roda quebrada (+x local) fica
-           virada para a estrada, onde o carroceiro espera */
-        enc_cart_x = x - dz * 2.3f; enc_cart_z = z + dx * 2.3f;
-        enc_cart_yaw = atan2f(dx, dz);
-        enc_chest_on = 1;                  /* a carga da carroca, no chao atras dela */
-        enc_chest_x = enc_cart_x - dx * 1.9f; enc_chest_z = enc_cart_z - dz * 1.9f;
-        enc_chest_yaw = enc_cart_yaw + 0.4f;
-        msg_push("Alguém pede ajuda na estrada");
-        return enc_place_person(type, x, z, yaw);
-    case ENC_CACADOR: {
-        /* sentado na beira da estrada, encostado numa pedra atras dele */
-        float px = x + dz * 1.9f, pz = z - dx * 1.9f;
-        enc_rock_x = px + dx * 0.98f; enc_rock_z = pz + dz * 0.98f;   /* atras das costas dele (a pose sentada se estende para tras) */
-        enc_rock_yaw = yaw + 0.4f;
-        msg_push("Alguém ferido na beira da estrada");
-        return enc_place_person(type, px, pz, yaw);
-    }
-    default:
-        msg_push("Um viajante na estrada");
-        return enc_place_person(type, x, z, yaw);
-    }
-}
-
-static int enc_near_chest(void)
-{
-    return enc_chest_on && !enc_chest_opened && enc_type == ENC_ACAMPAMENTO &&
-           dist2d(pl.x, pl.z, enc_chest_x, enc_chest_z) < 2.4f;
-}
-
-static void enc_open_chest(void)
-{
-    enc_chest_opened = 1; enc_done = 1; enc_t = 0.0f;
-    pl.gold += 45; pl.potions++; pl.mpots++;
-    msg_push("Baú do acampamento: +45 ouro, +1 cura, +1 magia");
-    gain_xp(25);
-    spawn_particles(v3(enc_chest_x, world_height(enc_chest_x, enc_chest_z) + 0.8f, enc_chest_z),
-                    10, col(255, 220, 90), 3.0f);
-    pl.yaw = atan2f(enc_chest_x - pl.x, enc_chest_z - pl.z);
-}
-
-static void encounters_update(float dt)
-{
-    float dpl;
-    if (enc_type != ENC_NONE) {
-        dpl = dist2d(pl.x, pl.z, enc_x, enc_z);
-        enc_t += dt;
-        if (enc_type == ENC_CARROCA && dpl < 8.0f) {
-            /* colisao simples: caixa da cacamba e das rodas (os varais ficam livres) */
-            float c = cosf(enc_cart_yaw), s = sinf(enc_cart_yaw);
-            float dx = pl.x - enc_cart_x, dz = pl.z - enc_cart_z;
-            float lx = dx * c - dz * s, lz = dx * s + dz * c;
-            float px = clampf(lx, -1.0f, 1.0f), pz = clampf(lz, -1.15f, 1.15f);
-            float ex = lx - px, ez = lz - pz, d = sqrtf(ex * ex + ez * ez);
-            if (d < 0.45f) {
-                if (d < 1e-4f) {
-                    if (1.0f - fabsf(lx) < 1.15f - fabsf(lz)) lx = (lx < 0 ? -1.45f : 1.45f);
-                    else lz = (lz < 0 ? -1.60f : 1.60f);
-                } else { lx = px + ex / d * 0.45f; lz = pz + ez / d * 0.45f; }
-                pl.x = enc_cart_x + lx * c + lz * s;
-                pl.z = enc_cart_z - lx * s + lz * c;
-            }
-        }
-        if (enc_type == ENC_CACADOR) {
-            float dx = pl.x - enc_rock_x, dz = pl.z - enc_rock_z, d = sqrtf(dx * dx + dz * dz);
-            if (d < 0.95f && d > 1e-3f) { pl.x = enc_rock_x + dx / d * 0.95f; pl.z = enc_rock_z + dz / d * 0.95f; }
-        }
-        if (enc_type == ENC_ACAMPAMENTO && !enc_done && fxr() < dt * 3.0f)
-            fx_smoke(v3(enc_x + 1.2f, world_height(enc_x, enc_z) + 0.4f, enc_z + 0.8f), 0.8f, 55);
-        if ((enc_type == ENC_MATILHA || enc_type == ENC_NEVOA) && !enc_done) {
-            int i, vivos = 0;
-            for (i = 0; i < enc_nfoes; i++) if (en[enc_foes[i]].alive) vivos++;
-            if (!vivos) {
-                enc_done = 1; enc_t = 0.0f;
-                if (enc_type == ENC_MATILHA) { pl.gold += 30; msg_push("Estrada livre: +30 ouro"); gain_xp(30); }
-                else { pl.potions++; msg_push("A névoa se cala: +1 poção de cura"); gain_xp(40); }
-            }
-        }
-        /* acabou e o jogador se afastou, ou ele foi embora sem resolver: limpa sem teleportar na frente */
-        if ((enc_done && (dpl > 26.0f || enc_t > 25.0f)) || (!enc_done && dpl > 95.0f))
-            enc_end(150.0f + ernd() * 120.0f);
-        return;
-    }
-    if (state != ST_PLAY) return;
-#ifdef HOST_BUILD
-    {   /* teste/captura: ENC=1..6 forca o encontro a frente do jogador */
-        extern int host_frame;
-        const char *fe = getenv("ENC");
-        if (fe && host_frame > 240) {
-            float x = pl.x + sinf(pl.yaw) * 16.0f, z = pl.z + cosf(pl.yaw) * 16.0f;
-            if (!enc_start(atoi(fe), x, z, sinf(pl.yaw), cosf(pl.yaw))) enc_type = ENC_NONE;
-            return;
-        }
-    }
-#endif
-    if (enc_cd > 0.0f) { enc_cd -= dt; return; }
-    enc_check -= dt;
-    if (enc_check > 0.0f) return;
-    enc_check = 6.0f;
-    /* so na estrada, bem longe das vilas (120 m) e do cemiterio, sem luta em andamento */
-    if (world_village_dist(pl.x, pl.z) < 120.0f) return;
-    if (dist2d(pl.x, pl.z, CEM_X, CEM_Z) < 45.0f) return;
-    if (road_dist(pl.x, pl.z) > 5.0f) return;
-    if (ernd() > 0.45f) return;
-    {
-        int r, br = -1, type;
-        float bd = 1e9f, bs = 0.0f, x, z, dx, dz, sgn;
-        for (r = 0; r < 3; r++) {
-            float d, s;
-            if (road_coords(r, pl.x, pl.z, &d, &s) && fabsf(d) < bd) { bd = fabsf(d); br = r; bs = s; }
-        }
-        if (br < 0) return;
-        road_at(br, bs, &x, &z, &dx, &dz);
-        sgn = sinf(pl.yaw) * dx + cosf(pl.yaw) * dz >= 0.0f ? 1.0f : -1.0f;
-        road_at(br, bs + sgn * 30.0f, &x, &z, &dx, &dz);
-        dx *= sgn; dz *= sgn;
-        if (world_village_dist(x, z) < 120.0f || dist2d(x, z, CEM_X, CEM_Z) < 42.0f) return;
-        if (world_height(x, z) < W_WATER + 0.5f) return;
-        type = 1 + (int)(ernd() * 6.0f);
-        if (type == ENC_NEVOA && night_k() < 0.25f && ernd() < 0.7f) type = ENC_MATILHA;  /* nevoa prefere a noite */
-        if (!enc_start(type, x, z, dx, dz)) { enc_type = ENC_NONE; enc_cd = 30.0f; }
-    }
-}
-
 
 static void update_cloth(float dt)
 {
@@ -4877,13 +4511,26 @@ static void animate(float dt)
     }
 }
 
-/* cutscene de chegada (sem dialogos nem vozes): heroi vem pela estrada do sul, entra em Pedrafria e o jogo comeca */
+/* cutscene de chegada (sem dialogos nem vozes): heroi vem pela estrada do sul, entra em Pedrafria e o jogo comeca.
+   No fim natural nao ha corte: a camera desliza ate o ombro (a mesma posicao do
+   gameplay, ver o plano final em game_render) e o jogador assume daquela vista,
+   parado onde a cena o deixou. Pulando, o jogo comeca do ponto inicial normal. */
 #define CUT_LEN 18.0f
-static void cutscene_end(void)
+static void cutscene_end(int natural)
 {
-    pl.x = START_X; pl.z = START_Z; pl.y = world_height(pl.x, pl.z);
-    pl.yaw = 0.0f; pl.move = 0.0f; pl.spd = 0.0f;
-    cam_yaw = 0.0f; cam_pitch = 0.2f; cam_dist_now = 3.4f;
+    if (!natural) {
+        pl.x = START_X; pl.z = START_Z; pl.y = world_height(pl.x, pl.z);
+        pl.yaw = 0.0f;
+        cam_yaw = 0.0f; cam_dist_now = 3.4f;
+    } else {
+        /* mesma camera do primeiro quadro de jogo: sem salto de posicao, angulo
+           nem distancia (cam_dist_now ja no valor que o gameplay vai pedir) */
+        cam_yaw = pl.yaw;
+        cam_dist_now = cam_mode ? cam_dist : 1.85f;
+        cam_lx = cam_lz = cam_cai = 0.0f;
+    }
+    pl.move = 0.0f; pl.spd = 0.0f;
+    cam_pitch = 0.2f;
     notice_show("PEDRAFRIA");
     cur_place = 0;
     state = ST_PLAY;
@@ -4901,9 +4548,9 @@ static void cutscene_start(void)
 static void cutscene_update(unsigned pressed, float dt)
 {
     float s, dx, dz;
-    if (pressed & (BTN_START | BTN_CROSS)) { cutscene_end(); return; }
+    if (pressed & (BTN_START | BTN_CROSS)) { cutscene_end(0); return; }
     cut_t += dt;
-    if (cut_t >= CUT_LEN) { cutscene_end(); return; }
+    if (cut_t >= CUT_LEN) { cutscene_end(1); return; }
     {   /* anda 34 m em 15 s em velocidade constante e fica 3 s olhando a vila,
            como na versao aprovada. A posicao e a direcao sao suavizadas ao longo
            da estrada: o eixo dela e feito de trechos retos de ~2,5 m e a direcao
@@ -5029,23 +4676,7 @@ void game_update(const Input *in, float dt)
         update_pause(in, pressed, dt);
         return;
     case ST_DIALOG:
-        if (dlg_opt) {
-            int v = seta(in, pressed, 0);
-            if (v) opt_sel = (opt_sel + v + opt_n) % opt_n;
-            if (pressed & BTN_CIRCLE) { dlg_opt = 0; state = ST_PLAY; dlg_who = -1; }
-            else if (pressed & BTN_CROSS) {
-                int k = opt_sel;
-                if (opt_kind[k] == 1) { dlg_opt = 0; state = ST_PLAY; dlg_who = -1; }
-                else if (opt_kind[k] == 2) { dlg_opt = 0; open_shop(opt_after[k]); }
-                else if (opt_kind[k] == 3) { dlg_opt = 0; talk_quest(opt_quest, &vil[dlg_who], 0); }
-                else {
-                    int j;
-                    dlg_n = opt_resp_n[k];
-                    for (j = 0; j < dlg_n; j++) dlg_lines[j] = opt_resp[k][j];
-                    dialog_start(opt_after[k]);
-                }
-            }
-        } else if (pressed & (BTN_CROSS | BTN_CIRCLE)) {
+        if (pressed & (BTN_CROSS | BTN_CIRCLE)) {
             dlg_i++;
             if (dlg_i >= dlg_n) dialog_finished();
             else talk_begin(dlg_lines[dlg_i]);
@@ -5102,10 +4733,8 @@ void game_update(const Input *in, float dt)
         if (pp != cur_place) { if (pp >= 0) notice_show(world_place_name(pp)); cur_place = pp; }
     }
     villagers_update(dt);
-    encounters_update(dt);
     if ((pressed & BTN_CROSS) && !cross_dodge) {
         int c = near_chest(), v = near_villager();
-        if (enc_near_chest()) { enc_open_chest(); return; }
         if (near_camp_chest() >= 0) { open_camp_chest(near_camp_chest()); return; }
         if (near_npc()) { talk_npc(); return; }
         if (v >= 0) { talk_villager(v); return; }
@@ -5445,7 +5074,7 @@ static void draw_enemy(int i)
     if (!e->alive) {
         if (e->dead_t > CORPSE_T) return;   /* corpo fica deitado ate sumir, sem afundar */
     }
-    if (dist2d(pl.x, pl.z, e->x, e->z) > 70.0f) return;
+    if (dist2d(pl.x, pl.z, e->x, e->z) > 52.0f) return;   /* alem da neblina nao se ve */
     if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), e->boss ? 2.2f : e->type == EN_BEAR ? 2.2f : 1.5f) || cam_in_body(o, sc)) return;
     if (e->type == EN_BEAR) {
         if (fade > 0.0f) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, ash, fade, SKIN_ALL_PARTS, 0);
@@ -5574,18 +5203,6 @@ static void draw_combat_fx(void)
 static void draw_chests(void)
 {
     int i;
-    if (enc_type == ENC_CARROCA) {          /* carroca do carroceiro, ao lado da estrada */
-        V3 o = v3(enc_cart_x, world_height(enc_cart_x, enc_cart_z), enc_cart_z);
-        if (r_sphere_visible(v3(o.x, o.y + 0.7f, o.z), 2.6f)) mdl_cart(o, enc_cart_yaw);
-    }
-    if (enc_type == ENC_CACADOR) {          /* pedra em que o cacador ferido se encosta */
-        V3 o = v3(enc_rock_x, world_height(enc_rock_x, enc_rock_z), enc_rock_z);
-        if (r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.2f)) mdl_rock(o, enc_rock_yaw, 0.85f);
-    }
-    if (enc_chest_on) {
-        V3 o = v3(enc_chest_x, world_height(enc_chest_x, enc_chest_z), enc_chest_z);
-        if (r_sphere_visible(v3(o.x, o.y + 0.4f, o.z), 1.0f)) mdl_chest(o, enc_chest_yaw, enc_chest_opened);
-    }
     for (i = 0; i < NCAMP_CHEST; i++) {
         const Chest *c = &camp_chests[i];
         V3 o = v3(c->x, c->y, c->z);
@@ -5731,7 +5348,9 @@ void game_render(void)
     } else if (state == ST_CUT) {
         /* planos com cortes de camera, como na versao aprovada pelo Antonio:
            0-6 s estrada de longe, 6-10 s close no rosto, 10-15 s atras dele com
-           Pedrafria a frente, 15-18 s parado na entrada olhando a vila */
+           Pedrafria a frente. Nos 15-18 s ele para na entrada e a camera desliza
+           do enquadramento final ate o ombro dele, terminando exatamente na
+           camera do gameplay: o jogo comeca daquela vista, sem corte. */
         static const float kp[4][3] = {         /* posicao da camera: direita, altura, frente */
             { 11.0f, 4.0f, -7.0f }, { 0.38f, 1.56f, 1.15f },
             { 2.5f, 2.3f, -5.5f }, { 0.8f, 1.9f, -3.8f }
@@ -5747,6 +5366,20 @@ void game_render(void)
           V3 d = v3sub(look, cam.pos);
           cam.yaw = atan2f(d.x, d.z);
           cam.pitch = -asinf(clampf(d.y / (v3len(d) + 1e-6f), -1.0f, 1.0f)); }
+        if (cut_t >= 15.0f) {
+            /* destino: a formula da camera de jogo (ombro, altura e distancia
+               do modo atual, pitch 0.2), com o heroi parado onde a cena o deixou */
+            float k = suave((cut_t - 15.0f) / (CUT_LEN - 15.0f));
+            float sh = cam_mode ? 0.55f : 0.62f, ht = cam_mode ? 1.55f : 1.64f;
+            float dist = cam_mode ? cam_dist : 1.85f, pitch = 0.2f;
+            V3 alvo = v3(pl.x - rx * sh, pl.y + ht, pl.z - rz * sh);
+            V3 fim = v3(alvo.x - fx * cosf(pitch) * dist,
+                        alvo.y + sinf(pitch) * dist,
+                        alvo.z - fz * cosf(pitch) * dist);
+            cam.pos = v3add(cam.pos, v3scale(v3sub(fim, cam.pos), k));
+            cam.yaw = wrap_angle(cam.yaw + wrap_angle(pl.yaw - cam.yaw) * k);
+            cam.pitch = lerpf(cam.pitch, pitch, k);
+        }
     } else if (previa) {
         /* heroi a direita da tela; no equipamento a camera segue a direcao em que se jogava. Na criacao ela chega perto do rosto quando se
            escolhe cabelo, pele ou barba */
@@ -6003,7 +5636,7 @@ void game_render(void)
 #endif
     switch (state) {
     case ST_TITLE: draw_title(); break;
-    case ST_PLAY: draw_hud(); break;
+    case ST_PLAY: draw_hud(1.0f); break;
     case ST_CREATE: draw_create(); break;
     case ST_EQUIP: draw_equip(); break;
     case ST_PAUSE: draw_pause(); break;
