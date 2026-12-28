@@ -35,7 +35,11 @@ static unsigned int prof_t;
 /* ------------------------------------------------------------------ */
 
 enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP, ST_CUT };
-enum { EN_WOLF, EN_DRAUGR, EN_BEAR, EN_BANDIT };
+enum { EN_WOLF, EN_DRAUGR, EN_BEAR, EN_BANDIT,
+       /* animais do pacote do lobo (Quaternius, CC0): pacificos, fogem e pastam;
+          o touro so ataca se for provocado */
+       EN_FOX, EN_DEER, EN_STAG, EN_HUSKY, EN_HORSE, EN_HORSEW, EN_COW, EN_BULL, EN_DONKEY,
+       EN_COUNT };
 /* o que muda de um tipo de inimigo para outro (o chefe e os niveis por regiao ajustam por cima) */
 typedef struct {
     const char *name;
@@ -43,12 +47,24 @@ typedef struct {
     float body, height, shadow, scale, wander;                 /* raio, altura do alvo, sombra, escala, passeio */
     int beast, xp, gold;                                       /* beast: quadrupede (clipes do lobo) */
 } EnemyKind;
-static const EnemyKind kinds[4] = {
+static const EnemyKind kinds[EN_COUNT] = {
     { "LOBO",     34.0f, 6.4f, 1.7f, 15.0f,  7.0f, 1.1f, 0.72f, 0.32f, 0.5f,  0.65f, 0.85f, 1.0f,  2.0f, 1, 20, 0 },
     { "DRAUGR",   62.0f, 3.4f, 2.0f, 12.0f, 11.0f, 1.4f, 0.9f,  0.45f, 0.45f, 1.25f, 0.55f, 1.0f,  1.4f, 0, 35, 0 },
     { "URSO",    130.0f, 5.2f, 2.5f, 12.0f, 16.0f, 1.8f, 1.00f, 0.46f, 0.8f,  1.0f,  1.35f, 1.4f,  1.1f, 1, 55, 28 },
     { "BANDIDO",  80.0f, 3.9f, 2.0f, 14.0f, 12.0f, 1.3f, 0.8f,  0.42f, 0.45f, 1.3f,  0.55f, 1.0f,  1.4f, 0, 45, 34 },
+    /* animais: aggro = distancia em que fogem do jogador (touro: alcance da furia depois de provocado) */
+    { "RAPOSA",   18.0f, 5.6f, 1.2f, 11.0f,  0.0f, 1.0f, 0.8f,  0.40f, 0.35f, 0.45f, 0.55f, 1.0f,  1.2f, 1,  8,  6 },
+    { "CERVA",    26.0f, 6.2f, 1.4f, 13.0f,  0.0f, 1.0f, 0.8f,  0.40f, 0.45f, 0.90f, 0.80f, 1.0f,  1.0f, 1, 12, 10 },
+    { "CERVO",    42.0f, 6.0f, 1.6f, 13.0f,  0.0f, 1.0f, 0.8f,  0.40f, 0.50f, 1.10f, 0.90f, 1.0f,  1.0f, 1, 18, 16 },
+    { "HUSKY",    24.0f, 4.5f, 1.2f,  4.0f,  0.0f, 1.0f, 0.8f,  0.40f, 0.35f, 0.55f, 0.55f, 1.0f,  1.1f, 1,  6,  4 },
+    { "CAVALO",   70.0f, 6.5f, 1.8f,  7.0f,  0.0f, 1.0f, 1.0f,  0.50f, 0.65f, 1.20f, 1.10f, 1.0f,  0.9f, 1, 15, 18 },
+    { "CAVALO BRANCO", 70.0f, 6.5f, 1.8f, 7.0f, 0.0f, 1.0f, 1.0f, 0.50f, 0.65f, 1.20f, 1.10f, 1.0f, 0.9f, 1, 15, 18 },
+    { "VACA",     65.0f, 4.8f, 1.8f,  6.0f,  0.0f, 1.0f, 1.0f,  0.50f, 0.70f, 1.05f, 1.15f, 1.0f,  0.8f, 1, 14, 16 },
+    { "TOURO",   110.0f, 5.6f, 2.2f, 18.0f, 14.0f, 1.5f, 1.00f, 0.50f, 0.75f, 1.10f, 1.20f, 1.0f,  0.8f, 1, 35, 24 },
+    { "BURRO",    45.0f, 5.0f, 1.6f,  6.0f,  0.0f, 1.0f, 1.0f,  0.50f, 0.50f, 0.90f, 0.85f, 1.0f,  0.9f, 1, 10, 10 },
 };
+static int is_animal(int type) { return type >= EN_FOX; }
+static int is_passive(int type) { return type >= EN_FOX && type != EN_BULL; }
 
 /* lugar do golpe: 0..2 = sequencia leve; forte; correndo; estocada depois da esquiva; empurrao (escudo ou chute) */
 enum { ATK_POWER = 3, ATK_DASH, ATK_THRUST, ATK_SHOVE };
@@ -72,7 +88,7 @@ typedef struct {
     int atk_hold;                 /* R1 ainda apertado: o corpo espera armado; passou de HOLD_POWER vira golpe forte */
     float hold_t, r1_t;           /* ha quanto tempo R1 esta apertado (neste golpe; ao todo) */
     int atk_tgt, swung;           /* inimigo para quem o golpe vai (-1 nenhum); sons ja tocados */
-    unsigned atk_mask[4];         /* inimigos que este golpe ja acertou */
+    unsigned atk_mask[5];         /* inimigos que este golpe ja acertou */
     float atk_k, walk_k;          /* quanto vale o avanco do clipe (para chegar no alvo); 0..1 = anda pelo analogico em vez dele */
     float stop_t;                 /* a arma prende no alvo por um instante */
     /* esquiva: clipe, golpe pedido no meio dela, ja foi perfeita; quanto falta, instante, direcao; bonus do proximo golpe */
@@ -132,6 +148,7 @@ typedef struct {
     float flinch_cd, flinch_tm;   /* cansou de recuar: aguenta e responde */
     int flinch_n;
     float glint;                  /* brilho na arma um instante antes do golpe */
+    float graze_t;                /* animal pacifico: tempo pastando/comendo (clipe TALK) */
 } Enemy;
 /* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto */
 enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8 };
@@ -154,7 +171,7 @@ typedef struct {
     unsigned char cell, add, a, kind;
 } Particle;
 
-#define MAX_EN 112
+#define MAX_EN 144
 #define CORPSE_T 12.0f          /* corpo morto deitado no chao antes de sumir (sem afundar); so depois renasce */
 #define NIGHT_DRAUGR 6      /* no maximo, quantos draugr da noite andam ao mesmo tempo */
 #define MAX_FB 6
@@ -522,6 +539,11 @@ static float npc_x, npc_z, npc_yaw;
 /* girar no lugar com a animacao (CLIP_TURN_*): t = tempo no clipe, yaw0 = direcao ao comecar */
 typedef struct { float t, yaw0; int clip; } TurnState;
 static TurnState npc_turn;
+/* cumprimento (CLIP_GREET, tools/build_greet.py): clipe de 3,6 s tocado a 1,25x */
+#define GREET_TIME 2.9f
+#define GREET_SPEED 1.25f
+static float npc_greet_t, npc_greet_cd;   /* Bjorn acenando; espera ate acenar de novo */
+static int npc_near;
 
 /* dialogo */
 static const char *dlg_lines[6];
@@ -756,7 +778,7 @@ static void add_enemy(int type, float x, float z, int boss)
     Enemy *e;
     if (n_en >= MAX_EN) return;
     e = &en[n_en++];
-    if (type == EN_BEAR || type == EN_BANDIT || add_quiet) {    /* sem mexer na sequencia do RNG do jogo */
+    if (type == EN_BEAR || type == EN_BANDIT || is_animal(type) || add_quiet) {    /* sem mexer na sequencia do RNG do jogo */
         memset(e, 0, sizeof(*e));
         e->type = type; e->alive = 1;
         e->x = e->homex = e->wx = x;
@@ -828,6 +850,15 @@ void game_init(void)
         skin_vu_prepare_lazy(&skin_hero_f, &l0);
         skin_vu_prepare(&skin_wolf, 0);
         skin_vu_prepare(&skin_bear, 0);
+        skin_vu_prepare_lazy(&skin_fox, 0);
+        skin_vu_prepare_lazy(&skin_deer, 0);
+        skin_vu_prepare_lazy(&skin_stag, 0);
+        skin_vu_prepare_lazy(&skin_husky, 0);
+        skin_vu_prepare_lazy(&skin_horse, 0);
+        skin_vu_prepare_lazy(&skin_horsew, 0);
+        skin_vu_prepare_lazy(&skin_cow, 0);
+        skin_vu_prepare_lazy(&skin_bull, 0);
+        skin_vu_prepare_lazy(&skin_donkey, 0);
     }
 
     memset(&pl, 0, sizeof(pl));
@@ -913,6 +944,29 @@ void game_init(void)
         }
         add_quiet = 0;
     }
+    {   /* animais do norte: mata (raposa, cerva, cervo), vilas (husky) e
+           pastos perto das vilas (cavalos, vacas, touro, burros).
+           Pacificos: fogem, pastam, caem com recompensa pequena e voltam
+           para casa depois de um tempo, com o jogador longe. */
+        static const struct { int type; float x, z; } an[] = {
+            { EN_FOX, 455, 565 }, { EN_FOX, 620, 430 }, { EN_FOX, 260, 640 },
+            { EN_DEER, 430, 590 }, { EN_DEER, 660, 520 }, { EN_DEER, 240, 300 },
+            { EN_STAG, 390, 470 }, { EN_STAG, 720, 640 },
+            { EN_HUSKY, 490, 524 }, { EN_HUSKY, 204, 204 }, { EN_HUSKY, 804, 304 }, { EN_HUSKY, 304, 804 },
+            { EN_HORSE, 470, 500 }, { EN_HORSE, 188, 214 },
+            { EN_HORSEW, 814, 286 },
+            { EN_COW, 468, 536 }, { EN_COW, 286, 814 }, { EN_COW, 214, 186 },
+            { EN_BULL, 462, 545 },
+            { EN_DONKEY, 476, 496 }, { EN_DONKEY, 788, 316 },
+        };
+        int i;
+        for (i = 0; i < (int)(sizeof(an) / sizeof(an[0])); i++) {
+            add_enemy(an[i].type, an[i].x, an[i].z, 0);
+            en[n_en - 1].fl = EF_HOME;
+            en[n_en - 1].lvl = 1;
+            en[n_en - 1].maxhp = en[n_en - 1].hp = kinds[an[i].type].hp;
+        }
+    }
 
     {   /* o bau do amuleto fica ao lado do tumulo do chefe */
         V3 p = world_cem_point(3.5f, -9.6f);
@@ -955,6 +1009,11 @@ static void talk_npc(void)
 {
     static char line[96];
     dlg_who = -1;
+    if (npc_greet_t <= 0.0f && npc_greet_cd <= 0.0f) {
+        npc_greet_t = GREET_TIME; npc_greet_cd = 40.0f;
+        skin_play(&npc_sa, CLIP_GREET, 1, GREET_SPEED);
+        skin_fade(&npc_sa, 0.12f);
+    }
     switch (quest) {
     case 0:
         dlg_lines[0] = "Viajante! Que bom ver um rosto novo em Pedrafria.";
@@ -1356,7 +1415,7 @@ static void enemy_stun(Enemy *e, int clip, float secs, float spd)
 /* como o inimigo reage a uma pancada: sobressalto, cambaleio (perdeu o equilibrio) ou queda */
 static void enemy_react(Enemy *e, float poise, int fl, int side)
 {
-    static const float maxp[4] = { 10.0f, 36.0f, 95.0f, 32.0f };
+    static const float maxp[EN_COUNT] = { 10.0f, 36.0f, 95.0f, 32.0f, 8.0f, 14.0f, 22.0f, 10.0f, 40.0f, 40.0f, 38.0f, 60.0f, 26.0f };
     int beast = kinds[e->type].beast;
     if (!e->alive || e->hp <= 0.0f || e->rise > 0.0f || e->leap > 0.0f) return;
     if (e->boss) {                              /* o chefe so perde o equilibrio depois de muita pancada seguida */
@@ -1411,7 +1470,8 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
     if (!e->aggro || srnd() < 0.5f || e->hp <= 0.0f)
         sfx_at(kinds[e->type].beast ? SFX_LOBO_DOR : e->type == EN_BANDIT ? sfx_pick(e->look == 2 ? SFX_M_DOR1 : SFX_H_DOR1, 3)
                : SFX_ZUMBI_DOR, e->x, e->y + 0.8f, e->z, 80);
-    e->aggro = 1;
+    if (is_passive(e->type)) { e->alert = 5.0f; e->graze_t = 0.0f; }   /* foge, nao briga */
+    else e->aggro = 1;
     e->foe = dmg_by_guard;
     if (e->rise <= 0.0f) { e->vx += kx * 8.0f; e->vz += kz * 8.0f; }        /* empurrao: some com o atrito (body_slide) */
     {
@@ -1419,6 +1479,7 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
         if (e->type == EN_WOLF) fx_blood(v3(e->x, e->y + 0.55f, e->z), kx / kl, kz / kl, 9, col(140, 14, 16));
         else if (e->type == EN_BEAR) fx_blood(v3(e->x, e->y + 0.9f, e->z), kx / kl, kz / kl, 11, col(130, 12, 14));
         else if (e->type == EN_BANDIT) fx_blood(v3(e->x, e->y + 1.2f, e->z), kx / kl, kz / kl, 8, col(140, 14, 16));
+        else if (is_animal(e->type)) fx_blood(v3(e->x, e->y + kinds[e->type].height * 0.7f, e->z), kx / kl, kz / kl, 8, col(140, 14, 16));
         else {   /* draugr: po de osso e um sangue escuro e velho */
             fx_blood(v3(e->x, e->y + 1.2f, e->z), kx / kl, kz / kl, 5, col(58, 40, 30));
             fx_smoke(v3(e->x, e->y + 1.1f, e->z), 0.6f, 60);
@@ -1475,6 +1536,13 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
             }
             gain_xp(20);
         }
+    } else if (is_animal(e->type)) {
+        int g = kinds[e->type].gold / 2 + (int)(ernd() * (float)kinds[e->type].gold);
+        pl.gold += g;
+        sprintf(buf, "%s ABATIDO  +%d OURO", kinds[e->type].name, g);
+        msg_push(buf);
+        if (ernd() < 0.35f) { pl.potions++; msg_push("+1 poção de cura"); }
+        gain_xp(kinds[e->type].xp);
     } else if (e->type == EN_BEAR || e->type == EN_BANDIT) {
         int g = kinds[e->type].gold / 2 + (int)(ernd() * (float)kinds[e->type].gold);
         g = g * (1 + e->lvl) / 2;
@@ -2780,6 +2848,11 @@ static void cemetery_update(float dt)
 
 static const SkinModel *enemy_model(const Enemy *e)
 {
+    static const SkinModel *const animal_model[9] = {
+        &skin_fox, &skin_deer, &skin_stag, &skin_husky, &skin_horse,
+        &skin_horsew, &skin_cow, &skin_bull, &skin_donkey
+    };
+    if (is_animal(e->type)) return animal_model[e->type - EN_FOX];
     return e->type == EN_WOLF ? &skin_wolf : e->type == EN_BEAR ? &skin_bear :
            e->type == EN_BANDIT ? (e->look == 2 ? &skin_hero_f : &skin_hero_m) : &skin_draugr;
 }
@@ -2968,7 +3041,7 @@ static void update_enemies(float dt)
         if (!e->alive && (e->type == EN_BEAR || e->type == EN_BANDIT || (e->fl & EF_HOME))) {
             e->dead_t += dt;
             e->home_t -= dt;
-            if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > 80.0f) {
+            if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > (is_animal(e->type) ? 45.0f : 80.0f)) {
                 e->x = e->homex; e->z = e->homez; e->y = world_height(e->x, e->z);
                 enemy_fresh(e);
                 skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
@@ -3031,7 +3104,7 @@ static void update_enemies(float dt)
         {   /* som: rosnado/gemido ao ver o jogador, e o morto-vivo geme de vez em quando */
             static float moan_t[MAX_EN];
             static int was_aggro[MAX_EN];
-            int now = (state == ST_PLAY && d < aggro_r) || e->aggro;
+            int now = !is_passive(e->type) && ((state == ST_PLAY && d < aggro_r && !is_animal(e->type)) || e->aggro);
             if (now && !was_aggro[i])
                 sfx_at(kinds[e->type].beast ? SFX_LOBO_ROSNA : e->type == EN_BANDIT ? (e->look == 2 ? SFX_M_FORTE : SFX_H_FORTE)
                        : SFX_ZUMBI_GEME, e->x, e->y + 0.6f, e->z, 85);
@@ -3045,7 +3118,7 @@ static void update_enemies(float dt)
             }
         }
         if (e->alert > 0.0f) e->alert -= dt;
-        if (state == ST_PLAY && d < aggro_r) e->aggro = 1;
+        if (state == ST_PLAY && d < aggro_r && !is_animal(e->type)) e->aggro = 1;
         if (e->foe) e->aggro = 1;
         if (state != ST_PLAY && state != ST_DIALOG) e->aggro = 0;
         /* longe de casa ou do jogador desiste (atingido por flecha: persegue mais longe) */
@@ -3098,6 +3171,42 @@ static void update_enemies(float dt)
             if (kinds[e->type].beast) beast_fight(e, d, dx, dz, cd, spd, range, livre, dt);
             else enemy_fight(e, i, d, dx, dz, dmg, cd, spd, livre, edt, dt);
             if (!j && enemy_striking(e)) atacando++;
+        } else if (is_animal(e->type)) {
+            /* pacifico (e o touro calmo): foge do jogador perto ou depois de
+               apanhar; longe, pasta/comendo e vaga em volta de casa */
+            float flee_r = e->type == EN_BULL ? 0.0f : aggro_r;
+            float home_r = e->type == EN_HUSKY ? 7.0f : e->type <= EN_STAG ? 16.0f : 10.0f;
+            if (e->graze_t > 0.0f) e->graze_t -= dt;
+            if (state == ST_PLAY && (d < flee_r || e->alert > 0.0f)) {
+                float ax = e->x - pl.x, az = e->z - pl.z, al = sqrtf(ax * ax + az * az) + 1e-4f;
+                float hx = e->homex - e->x, hz = e->homez - e->z, hl = sqrtf(hx * hx + hz * hz);
+                e->graze_t = 0.0f;
+                if (hl > 55.0f) { ax = hx / hl; az = hz / hl; }   /* longe demais: volta para casa */
+                else { ax /= al; az /= al; }
+                e->yaw = turn_to(e->yaw, atan2f(ax, az), 6.0f * dt);
+                move_body(&e->x, &e->z, sinf(e->yaw) * spd * dt, cosf(e->yaw) * spd * dt, kinds[e->type].body);
+                e->move = 1.0f;
+                e->wander_t = 0.5f;
+            } else {
+                e->wander_t -= dt;
+                if (e->wander_t <= 0.0f) {
+                    e->wander_t = 2.5f + ernd() * 4.0f;
+                    if (ernd() < 0.55f) { e->graze_t = e->wander_t; e->wx = e->x; e->wz = e->z; }
+                    else {
+                        e->graze_t = 0.0f;
+                        e->wx = e->homex + (ernd() - 0.5f) * 2.0f * home_r;
+                        e->wz = e->homez + (ernd() - 0.5f) * 2.0f * home_r;
+                    }
+                }
+                dx = e->wx - e->x; dz = e->wz - e->z;
+                d = sqrtf(dx * dx + dz * dz);
+                if (d > 0.6f && e->graze_t <= 0.0f) {
+                    float s = kinds[e->type].wander;
+                    e->yaw = turn_to(e->yaw, atan2f(dx, dz), 3.0f * dt);
+                    move_body(&e->x, &e->z, dx / d * s * dt, dz / d * s * dt, kinds[e->type].body);
+                    e->move = 0.4f;
+                }
+            }
         } else {
             /* vagar perto de casa */
             e->wander_t -= dt;
@@ -3769,12 +3878,12 @@ static int guard_update(Villager *v, const SkinModel *m, float dt)
     return 1;
 }
 
-#define GREET_TIME 2.3f
 static void vil_greet(Villager *v)
 {
     v->greet_t = GREET_TIME;
     v->greet_cd = 40.0f;
-    skin_play(&v->sa, CLIP_GREET, 1, 1.0f);
+    skin_play(&v->sa, CLIP_GREET, 1, GREET_SPEED);
+    skin_fade(&v->sa, 0.12f);
 }
 
 /* bandidos: tunicas de la, tres aparencias (duas adagas; arqueiro; mulher com uma adaga).
@@ -3955,9 +4064,10 @@ static void villagers_update(float dt)
             /* lutando: nada de ronda nem acenos */
         } else {
         {
-            /* o jogador chegou perto (parado no lugar): acena */
+            /* o jogador chegou perto: acena (parado no lugar; personagem de missao acena mesmo andando) */
             int near_now = dp < 4.5f && state == ST_PLAY;
-            if (near_now && !v->was_near && v->arrived && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
+            int quest_giver = i == sq_giver[0] || i == sq_giver[1] || i == sq_giver[2];
+            if (near_now && !v->was_near && (v->arrived || quest_giver) && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
             v->was_near = near_now;
         }
         if (v->greet_t > 0.0f) {
@@ -4501,13 +4611,12 @@ static void animate(float dt)
 
     {
         /* Bjorn: acena quando o jogador chega e conversa com gestos */
-        static float npc_greet_t, npc_greet_cd;
-        static int npc_near;
         int near_now = dist2d(pl.x, pl.z, npc_x, npc_z) < 5.0f && state == ST_PLAY;
         if (npc_greet_cd > 0.0f) npc_greet_cd -= dt;
-        if (near_now && !npc_near && npc_greet_cd <= 0.0f) {
+        if (near_now && !npc_near && npc_greet_cd <= 0.0f && npc_greet_t <= 0.0f) {
             npc_greet_t = GREET_TIME; npc_greet_cd = 40.0f;
-            skin_play(&npc_sa, CLIP_GREET, 1, 1.0f);
+            skin_play(&npc_sa, CLIP_GREET, 1, GREET_SPEED);
+            skin_fade(&npc_sa, 0.12f);
         }
         npc_near = near_now;
         if (npc_greet_t > 0.0f) npc_greet_t -= dt;
@@ -4544,8 +4653,9 @@ static void animate(float dt)
             } else if (kinds[e->type].beast) {
                 if (e->atk_anim > 0.0f) {
                     if (e->sa.clip != CLIP_ATTACK) skin_play(&e->sa, CLIP_ATTACK, 1, 1.33f / kinds[e->type].atk_len);
-                } else if (e->move > 0.5f) skin_play_sync(&e->sa, em, CLIP_RUN, e->type == EN_BEAR ? 1.55f / 1.4f : 1.55f);   /* galope */
-                else if (e->move > 0.05f) skin_play_sync(&e->sa, em, CLIP_WALK, e->type == EN_BEAR ? 1.45f / 1.4f : 1.45f);
+                } else if (e->move > 0.5f) skin_play_sync(&e->sa, em, CLIP_RUN, e->type == EN_BEAR ? 1.55f / 1.4f : is_animal(e->type) ? 1.25f : 1.55f);   /* galope */
+                else if (e->move > 0.05f) skin_play_sync(&e->sa, em, CLIP_WALK, e->type == EN_BEAR ? 1.45f / 1.4f : is_animal(e->type) ? 1.15f : 1.45f);
+                else if (is_animal(e->type) && e->graze_t > 0.0f) skin_play(&e->sa, CLIP_TALK, 0, 0.85f);   /* pastando/comendo */
                 else skin_play(&e->sa, CLIP_IDLE, 0, 1.0f);
             } else if (e->rise > 0.0f || e->leap > 0.0f || e->slam > 0.0f) {      /* clipe ja iniciado */
             } else if (e->move > 0.5f) skin_play(&e->sa, CLIP_WALK, 0, e->boss ? (e->rage ? 1.75f : 1.4f) : 1.55f);
@@ -4733,7 +4843,7 @@ void game_update(const Input *in, float dt)
             if (dlg_i >= dlg_n) dialog_finished();
             else talk_begin(dlg_lines[dlg_i]);
         }
-        if (dlg_who < 0 && !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.45f))
+        if (dlg_who < 0 && (npc_greet_t > 0.0f || !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.45f)))
             npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
         villagers_update(dt);
         update_projectiles(dt);
@@ -4804,7 +4914,7 @@ void game_update(const Input *in, float dt)
 
     /* NPC olha para o jogador quando perto */
     if (dist2d(pl.x, pl.z, npc_x, npc_z) < 7.0f &&
-        !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.35f))
+        (npc_greet_t > 0.0f || !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.35f)))
         npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 3.0f * dt);
 
     plat_where_game = "INIMIGOS";
@@ -5129,7 +5239,7 @@ static void draw_enemy(int i)
         if (e->dead_t > CORPSE_T) return;   /* corpo fica deitado ate sumir, sem afundar */
     }
     if (dist2d(pl.x, pl.z, e->x, e->z) > 52.0f) return;   /* alem da neblina nao se ve */
-    if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), e->boss ? 2.2f : e->type == EN_BEAR ? 2.2f : 1.5f) || cam_in_body(o, sc)) return;
+    if (!r_sphere_visible(v3(o.x, o.y + 1.0f, o.z), e->boss ? 2.2f : e->type == EN_BEAR ? 2.2f : is_animal(e->type) ? 2.0f : 1.5f) || cam_in_body(o, sc)) return;
     if (e->type == EN_BEAR) {
         if (fade > 0.0f) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, ash, fade, SKIN_ALL_PARTS, 0);
         else if (e->aggro && e->alive) skin_draw(&skin_bear, &e->sa, o, e->yaw, kinds[EN_BEAR].scale, col(70, 40, 30), 0.22f, SKIN_ALL_PARTS, 0);
@@ -5164,6 +5274,13 @@ static void draw_enemy(int i)
                 }
             }
         }
+        return;
+    }
+    if (is_animal(e->type)) {
+        const SkinModel *am = enemy_model(e);
+        if (fade > 0.0f) skin_draw(am, &e->sa, o, e->yaw, 1.0f, ash, fade, SKIN_ALL_PARTS, 0);
+        else if (e->type == EN_BULL && e->aggro && e->alive) skin_draw(am, &e->sa, o, e->yaw, 1.0f, col(80, 40, 30), 0.22f, SKIN_ALL_PARTS, 0);
+        else skin_draw(am, &e->sa, o, e->yaw, 1.0f, col(0, 0, 0), 0.0f, SKIN_ALL_PARTS, 0);
         return;
     }
     if (e->type == EN_WOLF) {
@@ -5607,6 +5724,29 @@ void game_render(void)
                 for (k = 0; k < n_vil; k++) printf("%s %.2f %.2f giro %.2f\n", vil[k].name, vil[k].x, vil[k].z, vil[k].yaw);
                 for (k = 0; k < n_en; k++) if (en[k].type == EN_BANDIT || en[k].boss) printf("inimigo %d tipo %d cara %d %.2f %.2f\n", k, en[k].type, en[k].look, en[k].x, en[k].z);
             }
+        }
+        cs = getenv("CAMEN");
+        if (cs) {
+            float v[5] = { 0, 4.0f, 1.2f, 0.7f, 0.12f };
+            int tp, k;
+            sscanf(cs, "%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4]);
+            tp = (int)v[0];
+            for (k = 0; k < n_en; k++)
+                if (en[k].type == tp && en[k].alive) {
+                    cam.pos = v3(en[k].x + sinf(en[k].yaw + v[3]) * v[1], en[k].y + v[2],
+                                 en[k].z + cosf(en[k].yaw + v[3]) * v[1]);
+                    cam.yaw = en[k].yaw + v[3] + PI_F; cam.pitch = v[4];
+                    break;
+                }
+        }
+        if (getenv("ANIMALPOS")) {
+            static int nq2;
+            int k;
+            if (++nq2 == atoi(getenv("ANIMALPOS")))
+                for (k = 0; k < n_en; k++)
+                    if (is_animal(en[k].type) || en[k].type == EN_WOLF)
+                        printf("animal tipo %d %s vivo %d %.1f %.1f y %.2f agua %.2f\n", en[k].type,
+                               kinds[en[k].type].name, en[k].alive, en[k].x, en[k].z, en[k].y, W_WATER);
         }
         cs = getenv("CAMVIL");     /* i,distancia,altura,giro,inclinacao: de frente para o morador i (-1 = Bjorn, -2 = heroi, 100 + k = bandido k, 200 + k = draugr k) */
         if (cs) {
