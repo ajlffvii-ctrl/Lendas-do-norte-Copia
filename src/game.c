@@ -211,6 +211,7 @@ static Particle pt[MAX_PT];
 
 static int state;
 static float gtime;
+static unsigned anim_frame;   /* paridade para animacao distante a meia taxa (15 Hz, dt dobrado) */
 static float cam_yaw, cam_pitch, cam_dist, cam_dist_now = 3.4f;
 static float cut_t;   /* cutscene de chegada: segundos desde o comeco */
 static float shake_t;   /* tremida leve da tela quando o jogador apanha */
@@ -536,14 +537,6 @@ static void save_probe(void);
 
 /* NPC */
 static float npc_x, npc_z, npc_yaw;
-/* girar no lugar com a animacao (CLIP_TURN_*): t = tempo no clipe, yaw0 = direcao ao comecar */
-typedef struct { float t, yaw0; int clip; } TurnState;
-static TurnState npc_turn;
-/* cumprimento (CLIP_GREET, tools/build_greet.py): clipe de 3,6 s tocado a 1,25x */
-#define GREET_TIME 2.9f
-#define GREET_SPEED 1.25f
-static float npc_greet_t, npc_greet_cd;   /* Bjorn acenando; espera ate acenar de novo */
-static int npc_near;
 
 /* dialogo */
 static const char *dlg_lines[6];
@@ -848,8 +841,8 @@ void game_init(void)
         l0.under = col(196, 186, 162);
         skin_vu_prepare_lazy(&skin_hero_m, &l0);
         skin_vu_prepare_lazy(&skin_hero_f, &l0);
-        skin_vu_prepare(&skin_wolf, 0);
-        skin_vu_prepare(&skin_bear, 0);
+        skin_vu_prepare_lazy(&skin_wolf, 0);   /* bichos entram e saem da VU1 por distancia (beasts_stream) */
+        skin_vu_prepare_lazy(&skin_bear, 0);
         skin_vu_prepare_lazy(&skin_fox, 0);
         skin_vu_prepare_lazy(&skin_deer, 0);
         skin_vu_prepare_lazy(&skin_stag, 0);
@@ -1009,11 +1002,6 @@ static void talk_npc(void)
 {
     static char line[96];
     dlg_who = -1;
-    if (npc_greet_t <= 0.0f && npc_greet_cd <= 0.0f) {
-        npc_greet_t = GREET_TIME; npc_greet_cd = 40.0f;
-        skin_play(&npc_sa, CLIP_GREET, 1, GREET_SPEED);
-        skin_fade(&npc_sa, 0.12f);
-    }
     switch (quest) {
     case 0:
         dlg_lines[0] = "Viajante! Que bom ver um rosto novo em Pedrafria.";
@@ -3243,6 +3231,7 @@ static void update_enemies(float dt)
             float sx, sz, sd;
             if (j == i || !en[j].alive) continue;
             sx = e->x - en[j].x; sz = e->z - en[j].z;
+            if (sx > 1.0f || sx < -1.0f || sz > 1.0f || sz < -1.0f) continue;   /* longe: sem raiz */
             sd = sqrtf(sx * sx + sz * sz);
             if (sd < 1.0f && sd > 0.001f) { e->x += sx / sd * (1.0f - sd) * 0.5f; e->z += sz / sd * (1.0f - sd) * 0.5f; }
         }
@@ -3500,7 +3489,6 @@ typedef struct {
     float blink_t;               /* tempo ate a proxima piscada (negativo: piscando) */
     float talk_t, mouth_t, mouth_tg;   /* falando ainda por talk_t s; proxima silaba; abertura alvo */
     SkinAnim sa;
-    TurnState turn;
 } Villager;
 
 static Villager vil[MAX_VIL];
@@ -3878,12 +3866,12 @@ static int guard_update(Villager *v, const SkinModel *m, float dt)
     return 1;
 }
 
+#define GREET_TIME 2.3f
 static void vil_greet(Villager *v)
 {
     v->greet_t = GREET_TIME;
     v->greet_cd = 40.0f;
-    skin_play(&v->sa, CLIP_GREET, 1, GREET_SPEED);
-    skin_fade(&v->sa, 0.12f);
+    skin_play(&v->sa, CLIP_GREET, 1, 1.0f);
 }
 
 /* bandidos: tunicas de la, tres aparencias (duas adagas; arqueiro; mulher com uma adaga).
@@ -3990,11 +3978,48 @@ static int deads_stream(int can_build)
     return built;
 }
 
+/* malhas dos bichos (lobo, urso e animais do pacote) na VU1, por especie: cada uma cheia leva
+   ~350-700 KB de heap (192 B/triangulo), entao deixar todas montadas para sempre comia a memoria
+   do terreno, que caia para o EE e derrubava o EE da praca. Monta a especie mais perto que falta
+   (uma por quadro, a partir de 58 m: antes de entrar na vista, que acaba em 52 m) e solta a que
+   ficou a mais de 70 m. A malha e a mesma, inteira; so muda onde ela mora. */
+static int beasts_stream(void)
+{
+    static const struct { int type; const SkinModel *m; } beasts[] = {
+        { EN_WOLF, &skin_wolf }, { EN_BEAR, &skin_bear },
+        { EN_FOX, &skin_fox }, { EN_DEER, &skin_deer }, { EN_STAG, &skin_stag },
+        { EN_HUSKY, &skin_husky }, { EN_HORSE, &skin_horse }, { EN_HORSEW, &skin_horsew },
+        { EN_COW, &skin_cow }, { EN_BULL, &skin_bull }, { EN_DONKEY, &skin_donkey }
+    };
+    float best2[11];
+    int i, k, bk = -1;
+    float bd2 = 58.0f * 58.0f;
+    for (k = 0; k < 11; k++) best2[k] = 1e18f;
+    for (i = 0; i < n_en; i++) {
+        const Enemy *e = &en[i];
+        float dx, dz, d2;
+        if (!e->alive && e->dead_t > CORPSE_T) continue;
+        for (k = 0; k < 11; k++) if (beasts[k].type == e->type) break;
+        if (k == 11) continue;
+        dx = e->x - pl.x; dz = e->z - pl.z; d2 = dx * dx + dz * dz;
+        if (d2 < best2[k]) best2[k] = d2;
+    }
+    for (k = 0; k < 11; k++) {
+        if (best2[k] > 70.0f * 70.0f) { skin_vu_model_free(beasts[k].m); continue; }
+        if (best2[k] < bd2 && !skin_vu_model_ready(beasts[k].m)) { bd2 = best2[k]; bk = k; }
+    }
+    if (bk < 0) return 0;
+    skin_vu_model_build(beasts[bk].m);
+    /* nao coube: nao trava o streaming dos moradores esperando; tenta de novo no ritmo do vu_need */
+    return skin_vu_model_ready(beasts[bk].m) || (vu1_frame_id() & 127) == 0;
+}
+
 /* malhas das aparencias dos moradores: montadas perto do jogador (um nivel por quadro), soltas longe.
    Assim cabem os moradores de todas as vilas sem gastar memoria com quem esta longe */
 static void villagers_stream(void)
 {
-    int i, built = bandits_stream(1);
+    int i, built = beasts_stream();
+    built |= bandits_stream(!built);
     built |= deads_stream(!built);
     float nd = dist2d(pl.x, pl.z, npc_x, npc_z);
     built |= var_stream(npc_var, nd, 64.0f, 85.0f, !built);
@@ -4006,46 +4031,6 @@ static void villagers_stream(void)
         built |= var_stream(v->variant, d, 64.0f, 85.0f, !built);
         if (v->guard) built |= var_stream(v->variant_armed, d, 64.0f, 85.0f, !built);
     }
-}
-
-/* girar no lugar: toca CLIP_TURN_L/R e gira o yaw pelo angulo do quadril do clipe
-   (turn_theta_* em clip_data.c, milirradianos a cada 100 ms), pes plantados.
-   Devolve 1 enquanto esta girando (quem chama nao mexe no yaw nem no clipe).
-   Giros grandes encadeiam o clipe (cada um cobre ~37 graus). */
-extern const short turn_theta_r[23], turn_theta_l[23];
-#define TURN_DUR 2.2f
-#define TURN_SPEED 2.2f   /* trecho de ~37 graus em ~1 s: giro de 180 em ~5 s */
-static float turn_theta_at(int clip, float t)
-{
-    const short *th = clip == CLIP_TURN_L ? turn_theta_l : turn_theta_r;
-    float f = clampf(t, 0.0f, TURN_DUR) * 10.0f;
-    int i = (int)f;
-    if (i > 21) i = 21;
-    return ((float)th[i] + ((float)th[i + 1] - (float)th[i]) * (f - (float)i)) * 0.001f;
-}
-static int turn_step(TurnState *ts, SkinAnim *sa, float *yaw, float face, float dt, float thresh)
-{
-    float diff = wrap_angle(face - *yaw);
-    if (ts->clip) {
-        ts->t += dt * TURN_SPEED;
-        if (ts->t >= TURN_DUR) {
-            *yaw = wrap_angle(ts->yaw0 + turn_theta_at(ts->clip, TURN_DUR));
-            ts->clip = 0;
-            diff = wrap_angle(face - *yaw);
-        } else {
-            *yaw = wrap_angle(ts->yaw0 + turn_theta_at(ts->clip, ts->t));
-            return 1;
-        }
-    }
-    if (fabsf(diff) > thresh) {
-        ts->clip = diff > 0.0f ? CLIP_TURN_L : CLIP_TURN_R;
-        ts->t = 0.0f;
-        ts->yaw0 = *yaw;
-        skin_play(sa, ts->clip, 1, TURN_SPEED);
-        skin_fade(sa, 0.12f);
-        return 1;
-    }
-    return 0;
 }
 
 static void villagers_update(float dt)
@@ -4064,10 +4049,9 @@ static void villagers_update(float dt)
             /* lutando: nada de ronda nem acenos */
         } else {
         {
-            /* o jogador chegou perto: acena (parado no lugar; personagem de missao acena mesmo andando) */
+            /* o jogador chegou perto (parado no lugar): acena */
             int near_now = dp < 4.5f && state == ST_PLAY;
-            int quest_giver = i == sq_giver[0] || i == sq_giver[1] || i == sq_giver[2];
-            if (near_now && !v->was_near && (v->arrived || quest_giver) && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
+            if (near_now && !v->was_near && v->arrived && v->greet_cd <= 0.0f && v->greet_t <= 0.0f) vil_greet(v);
             v->was_near = near_now;
         }
         if (v->greet_t > 0.0f) {
@@ -4078,10 +4062,8 @@ static void villagers_update(float dt)
             v->greet_t -= dt;
             v->yaw = turn_to(v->yaw, atan2f(tx - v->x, tz - v->z), 4.0f * dt);
         } else if (talking) {
-            if (!turn_step(&v->turn, &v->sa, &v->yaw, atan2f(pl.x - v->x, pl.z - v->z), dt, 0.45f)) {
-                v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 4.0f * dt);
-                skin_play(&v->sa, state == ST_SHOP ? CLIP_RIDLE : CLIP_CHAT, 0, 1.0f);
-            }
+            v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 4.0f * dt);
+            skin_play(&v->sa, state == ST_SHOP ? CLIP_RIDLE : CLIP_CHAT, 0, 1.0f);
         } else if (!v->arrived) {
             /* andando ate o proximo ponto */
             float dx = s->x - v->x, dz = s->z - v->z, d = sqrtf(dx * dx + dz * dz);
@@ -4092,8 +4074,6 @@ static void villagers_update(float dt)
                 v->meet_t = 0.0f;
             } else if (blocked) {
                 skin_play(&v->sa, CLIP_RIDLE, 0, 1.0f);   /* o jogador esta no caminho: espera */
-            } else if (v->turn.clip || fabsf(wrap_angle(atan2f(dx, dz) - v->yaw)) > 0.9f) {
-                turn_step(&v->turn, &v->sa, &v->yaw, atan2f(dx, dz), dt, 0.35f);
             } else {
                 float sp = 1.25f, ox = v->x, oz = v->z;
                 v->yaw = turn_to(v->yaw, atan2f(dx, dz), 5.0f * dt);
@@ -4111,9 +4091,6 @@ static void villagers_update(float dt)
             float face = s->face == FACE_KEEP ? v->yaw : s->face;
             int waiting_partner = s->meet >= 0 && !vil_at_meet(i, s->meet) && v->meet_t < 15.0f;
             if (near_pl) face = atan2f(pl.x - v->x, pl.z - v->z);
-            if (turn_step(&v->turn, &v->sa, &v->yaw, face, dt, 0.35f)) {
-                /* girando no lugar: sem trocar o clipe; o tempo de espera nao corre */
-            } else {
             v->yaw = turn_to(v->yaw, face, 3.0f * dt);
             if (s->clip == CLIP_FOLD) skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
             else if (s->clip == CLIP_TALK && (waiting_partner || near_pl)) skin_play(&v->sa, CLIP_RIDLE, 0, 1.0f);
@@ -4131,10 +4108,15 @@ static void villagers_update(float dt)
                 v->best_d = 1e9f;
                 v->stuck_t = 0.0f;
             }
-            }
         }
         }
-        if (dp < 70.0f) skin_update(&v->sa, m, dt);
+        /* parado e longe (>26 m, na neblina): animacao a meia taxa com dt dobrado, sem salto de fase;
+           andando, acenando, conversando ou perto, sempre todo quadro */
+        if (dp < 70.0f) {
+            int longe = dp > 26.0f && v->arrived && !talking && v->greet_t <= 0.0f && !v->guard;
+            if (!longe) skin_update(&v->sa, m, dt);
+            else if (((anim_frame + (unsigned)i) & 1u) == 0) skin_update(&v->sa, m, dt * 2.0f);
+        }
         v->blink_t -= dt;                 /* piscar: 0,13 s a cada 2,5 a 6 s */
         if (v->blink_t < -0.13f) v->blink_t = 2.5f + fxr() * 3.5f;
         /* conversa com gestos com outro morador: fala em trechos, um de cada vez */
@@ -4611,23 +4593,25 @@ static void animate(float dt)
 
     {
         /* Bjorn: acena quando o jogador chega e conversa com gestos */
+        static float npc_greet_t, npc_greet_cd;
+        static int npc_near;
         int near_now = dist2d(pl.x, pl.z, npc_x, npc_z) < 5.0f && state == ST_PLAY;
         if (npc_greet_cd > 0.0f) npc_greet_cd -= dt;
-        if (near_now && !npc_near && npc_greet_cd <= 0.0f && npc_greet_t <= 0.0f) {
+        if (near_now && !npc_near && npc_greet_cd <= 0.0f) {
             npc_greet_t = GREET_TIME; npc_greet_cd = 40.0f;
-            skin_play(&npc_sa, CLIP_GREET, 1, GREET_SPEED);
-            skin_fade(&npc_sa, 0.12f);
+            skin_play(&npc_sa, CLIP_GREET, 1, 1.0f);
         }
         npc_near = near_now;
         if (npc_greet_t > 0.0f) npc_greet_t -= dt;
-        else if (!npc_turn.clip) skin_play(&npc_sa, state == ST_DIALOG && dlg_who < 0 ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
+        else skin_play(&npc_sa, state == ST_DIALOG && dlg_who < 0 ? CLIP_CHAT : CLIP_FOLD, 0, 1.0f);
     }
     skin_update(&npc_sa, &skin_hero_m, dt);
     mouth_step(&npc_talk_t, &npc_mouth_t, &npc_mouth_tg, &npc_sa.jaw, 0, dt);
 
     for (i = 0; i < n_en; i++) {
         Enemy *e = &en[i];
-        if (dist2d(pl.x, pl.z, e->x, e->z) > 70.0f) continue;
+        float edx = e->x - pl.x, edz = e->z - pl.z, ed2 = edx * edx + edz * edz;
+        if (ed2 > 70.0f * 70.0f) continue;
         const SkinModel *em = enemy_model(e);
         int legs = 0;
         if (e->alive) {
@@ -4668,7 +4652,13 @@ static void animate(float dt)
             if (e->sa.legs_w < 0.01f) e->sa.legs_w = 0.0f;
             else skin_update(&en_legs[i], em, dt);
         }
-        skin_update(&e->sa, em, e->alive && e->stop_t > 0.0f ? dt * 0.06f : dt);   /* hitstop so em vivo: morto cai em tempo real */
+        {   /* calmo e longe (>28 m): meia taxa com dt dobrado (a pose repete um quadro, na neblina nao se ve);
+               lutando, fugindo, apanhando, morrendo ou perto: todo quadro, como antes */
+            int longe = e->alive && ed2 > 28.0f * 28.0f && !e->aggro && !e->atk && e->move <= 0.5f &&
+                        e->hurt <= 0.0f && e->stun_t <= 0.0f && e->stop_t <= 0.0f && e->atk_anim <= 0.0f;
+            if (!longe) skin_update(&e->sa, em, e->alive && e->stop_t > 0.0f ? dt * 0.06f : dt);
+            else if (((anim_frame + (unsigned)i) & 1u) == 0) skin_update(&e->sa, em, dt * 2.0f);
+        }
         if (e->alive && e->atk) e->sa.t = e->atk_el;
     }
 }
@@ -4744,6 +4734,7 @@ static void cutscene_update(unsigned pressed, float dt)
 void game_update(const Input *in, float dt)
 {
     g_dt = dt;
+    if (state != ST_PAUSE) anim_frame++;
     PROF_MARK(0);
     unsigned pressed = in->buttons & ~prev_buttons;
     int i;
@@ -4843,8 +4834,7 @@ void game_update(const Input *in, float dt)
             if (dlg_i >= dlg_n) dialog_finished();
             else talk_begin(dlg_lines[dlg_i]);
         }
-        if (dlg_who < 0 && (npc_greet_t > 0.0f || !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.45f)))
-            npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
+        if (dlg_who < 0) npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 4.0f * dt);
         villagers_update(dt);
         update_projectiles(dt);
         return;
@@ -4913,8 +4903,7 @@ void game_update(const Input *in, float dt)
     if (pressed & BTN_CIRCLE) { open_equip(); return; }     /* inventario */
 
     /* NPC olha para o jogador quando perto */
-    if (dist2d(pl.x, pl.z, npc_x, npc_z) < 7.0f &&
-        (npc_greet_t > 0.0f || !turn_step(&npc_turn, &npc_sa, &npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), dt, 0.35f)))
+    if (dist2d(pl.x, pl.z, npc_x, npc_z) < 7.0f)
         npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 3.0f * dt);
 
     plat_where_game = "INIMIGOS";

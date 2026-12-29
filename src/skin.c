@@ -959,6 +959,34 @@ void skin_vu_prepare(const SkinModel *m, const SkinLook *look)
     }
 }
 
+int skin_vu_model_ready(const SkinModel *m)
+{
+    int k, l;
+    if (!vu1_ready()) return 0;
+    for (k = 0; k < m->nparts; k++)
+        for (l = 0; l < 2; l++) {
+            const SkinMesh *s = m->parts[k].lod[l];
+            if (l == 1 && s == m->parts[k].lod[0]) continue;
+            if (vu_of(s) < 0) return 0;
+        }
+    return 1;
+}
+
+int skin_vu_model_build(const SkinModel *m)
+{
+    int k, l;
+    if (!vu1_ready() || skin_vu_model_ready(m)) return 0;
+    for (k = 0; k < m->nparts; k++)
+        for (l = 0; l < 2; l++) {
+            const SkinMesh *s = m->parts[k].lod[l];
+            if (l == 1 && s == m->parts[k].lod[0]) continue;
+            vu_need(s, 0);   /* -2 monta agora; -1 (nao coube) tenta de novo no ritmo do vu_need */
+        }
+    return 1;
+}
+
+void skin_vu_model_free(const SkinModel *m) { skin_vu_release(m, 0); }
+
 /* libera as malhas da VU1 das partes fora de keep (equipamento que saiu); voltam a ser montadas no uso.
    Partes que nao couberam antes tentam de novo, agora com a memoria liberada. */
 void skin_vu_release(const SkinModel *m, unsigned keep)

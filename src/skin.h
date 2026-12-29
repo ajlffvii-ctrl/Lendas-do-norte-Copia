@@ -106,9 +106,6 @@ typedef enum { CLIP_IDLE, CLIP_WALK, CLIP_RUN, CLIP_ATTACK, CLIP_DEATH, CLIP_HIT
                CLIP_DG_IDLE, CLIP_DG1, CLIP_DG2, CLIP_DG3,
                /* arco na mao: parado em guarda, andando, trotando, correndo; sacar e guardar; parado descansando (sem inimigo por perto) */
                CLIP_BW_IDLE, CLIP_BW_WALK, CLIP_BW_RUN, CLIP_BW_SPRINT, CLIP_BW_DRAW, CLIP_BW_STOW, CLIP_BW_RELAX,
-               /* girar no lugar (tools/build_turn.py, Mixamo): o clipe fica de frente e o jogo gira o
-                  personagem pelo angulo do quadril (turn_theta_* em clip_data.c), pes plantados */
-               CLIP_TURN_R, CLIP_TURN_L,
                CLIP_COUNT } SkinClipId;
 
 /* estado de animacao de uma instancia, com transicao suave entre clipes */
@@ -196,6 +193,10 @@ void skin_vu_prepare(const SkinModel *m, const SkinLook *look);
 
 /* aparencia fixa de um morador (modelo + cores + partes), com malhas proprias na VU1; -1 se nao couber */
 void skin_vu_prepare_lazy(const SkinModel *m, const SkinLook *look);
+/* streaming de um modelo inteiro (bichos): pronta?, monta as partes que faltam, solta todas */
+int  skin_vu_model_ready(const SkinModel *m);
+int  skin_vu_model_build(const SkinModel *m);
+void skin_vu_model_free(const SkinModel *m);
 int  skin_variant(const SkinModel *m, const SkinLook *look, unsigned parts);
 /* roupa com textura propria desta aparencia: malhas de perto e de longe no lugar da parte part, e a imagem (TexImage).
    A malha do modelo naquela parte nao muda (o heroi usa a mesma vaga) */

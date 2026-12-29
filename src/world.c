@@ -1633,6 +1633,7 @@ static void chunk_cells(int ci, int cj, GEmit emit)
 #define PRE_MAX    6000
 static unsigned char pre_face[PRE_MAX];                 /* as faces da primeira passada: textura (0x80 = quadrilatero) */
 static int pre_n, pre_ci = -1, pre_cj;
+static int ch_fail_pending;   /* um pedaco de terreno nao coube: encolhe o raio um pouco no proximo quadro */
 static void emit_count(const GVert *q, int n, int tex)
 {
     int kind = vu1_tex_static(tex);
@@ -2354,12 +2355,18 @@ static float ee_V[12], ee_lampk, ee_linv;
 static void emit_ee(const GVert *q, int n, int tex)
 {
     VV vv[4];
-    int i;
+    int i, oc = ~0;
     if (n < 3) return;
     for (i = 0; i < n; i++) {
         VV *o = &vv[i];
         view_pt(o, ee_V, q[i].x, q[i].y, q[i].z);
         o->r = q[i].r; o->g = q[i].g; o->b = q[i].b; o->u = q[i].u; o->v = q[i].v;
+        r_vv_prep(o);
+        oc &= o->oc;
+    }
+    if (oc) return;   /* face inteira fora da tela: nem luz de fogueira/lampiao nem triangulo */
+    for (i = 0; i < n; i++) {
+        VV *o = &vv[i];
         if (q[i].nl > 0.0f) add_lamp(o, q[i].nl, ee_lampk);
         if (r_light_count()) {            /* fogueiras, como no resto do chao */
             static const V3 up_n = { 0.0f, 1.0f, 0.0f };
@@ -2367,7 +2374,6 @@ static void emit_ee(const GVert *q, int n, int tex)
             r_light_point(v3(q[i].x, q[i].y, q[i].z), &up_n, lt);
             o->r += lt[0] * ee_linv; o->g += lt[1] * ee_linv; o->b += lt[2] * ee_linv;
         }
-        r_vv_prep(o);
     }
     r_tri_view_tex(&vv[0], &vv[1], &vv[2], tex);
     if (n == 4) r_tri_view_tex(&vv[0], &vv[2], &vv[3], tex);
@@ -2390,12 +2396,17 @@ void world_draw_terrain(void)
     {   /* ate onde o chao vai pela VU1: com folga, tudo o que aparece (leva ~1,2 MB); com a memoria apertada (ou uma malha que nao
            coube) o chao de longe e o primeiro a ceder o lugar, aos poucos. O que fica de fora o EE desenha, bem mais devagar */
         static float raio = CH_FAR_R;
-        static int fails, hold;
+        static int hold;
         float mb = plat_free_mb();
-        if (vu1_fail_count != fails) { fails = vu1_fail_count; raio -= 8.0f; hold = 300; }
-        else if (mb < 1.3f) { raio -= 0.5f; hold = 300; }
+        /* Antes qualquer malha que nao coubesse (um animal, uma roupa) encolhia o raio 8 m e ele so
+           voltava com 1,9 MB livres: com os animais cheios sobravam 1,6 MB, o raio ficava no minimo e
+           o terreno de 30-56 m caia para o EE todo quadro (TER 23 ms na praca). Agora so encolhe se um
+           pedaco de terreno nao couber ou a memoria apertar de verdade (<1,05 MB), e volta a crescer
+           devagar ja com 1,35 MB livres, ate o equilibrio. No host mb = 0 (sem medida): nao encolhe. */
+        if (ch_fail_pending) { ch_fail_pending = 0; raio -= 4.0f; hold = 180; }
+        else if (mb > 0.0f && mb < 1.05f) { raio -= 0.5f; hold = 300; }
         else if (hold > 0) hold--;
-        else if (mb > 1.9f) raio += 0.25f;
+        else if (mb > 1.35f) raio += 0.10f;
         raio = clampf(raio, CH_NEAR_R, CH_FAR_R);
         ch_r = raio;
     }
@@ -2429,15 +2440,18 @@ void world_draw_terrain(void)
             V3 c = v3(((float)(ci * CHUNK) + CHUNK * 0.5f) * W_CELL, (mn + mx) * 0.5f,
                       ((float)(cj * CHUNK) + CHUNK * 0.5f) * W_CELL);
             float rad = 11.8f + (mx - mn) * 0.5f;
-            dc = dist2d(cp0.x, cp0.z, c.x, c.z);
-            /* streaming: solta os de longe; dos que faltam, os dois mais perto sao montados no fim do quadro */
-            if (ch_vu[ci][cj] < 0) {
-                if (dc < ch_r) {
-                    miss++;
-                    if (dc < bd[0]) { bd[1] = bd[0]; bi[1] = bi[0]; bj[1] = bj[0]; bd[0] = dc; bi[0] = ci; bj[0] = cj; }
-                    else if (dc < bd[1]) { bd[1] = dc; bi[1] = ci; bj[1] = cj; }
-                }
-            } else if (dc > ch_r + CH_KEEP) { vu1_mesh_free(ch_vu[ci][cj]); ch_vu[ci][cj] = -1; }
+            float dxc = cp0.x - c.x, dzc = cp0.z - c.z, dc2 = dxc * dxc + dzc * dzc;
+            float keep_r = ch_r + CH_KEEP, far_r = 56.0f + rad;
+            /* streaming: solta os de longe; dos que faltam, os dois mais perto sao montados no fim do quadro.
+               Distancia ao quadrado na varredura (169 pedacos): raiz so para quem esta no alcance. */
+            if (ch_vu[ci][cj] >= 0 && dc2 > keep_r * keep_r) { vu1_mesh_free(ch_vu[ci][cj]); ch_vu[ci][cj] = -1; }
+            if (dc2 > far_r * far_r && dc2 >= ch_r * ch_r) continue;   /* alem da neblina e fora do streaming */
+            dc = sqrtf(dc2);
+            if (ch_vu[ci][cj] < 0 && dc < ch_r) {
+                miss++;
+                if (dc < bd[0]) { bd[1] = bd[0]; bi[1] = bi[0]; bj[1] = bj[0]; bd[0] = dc; bi[0] = ci; bj[0] = cj; }
+                else if (dc < bd[1]) { bd[1] = dc; bi[1] = ci; bj[1] = cj; }
+            }
             if (!r_sphere_visible(c, rad)) continue;
             if (dc - rad > 56.0f) continue;   /* pedaco inteiro alem da neblina: so pintava a cor dela por cima do horizonte */
 
@@ -2500,6 +2514,8 @@ void world_draw_terrain(void)
             for (a = 0; a < CHUNK; a++)
                 for (b = 0; b < CHUNK; b++) {
                     int i = ci * CHUNK + a, j = cj * CHUNK + b, t;
+                    /* celula inteira fora da tela (mesmo plano para os 4 cantos): nem steep_uv nem triangulos */
+                    if (vv[a][b].oc & vv[a + 1][b].oc & vv[a][b + 1].oc & vv[a + 1][b + 1].oc) continue;
                     for (t = 0; t < 2; t++) {
                         VV q[3];
                         float suv[3][2];
@@ -2535,13 +2551,16 @@ void world_draw_terrain(void)
                             q[t].u = x * 0.18f; q[t].v = z * 0.18f;
                             r_vv_prep(&q[t]);
                         }
-                        r_tri_view_tex(&q[0], &q[1], &q[2], TX_WATER);
-                        r_tri_view_tex(&q[3], &q[4], &q[5], TX_WATER);
+                        if (!(q[0].oc & q[1].oc & q[2].oc)) r_tri_view_tex(&q[0], &q[1], &q[2], TX_WATER);
+                        if (!(q[3].oc & q[4].oc & q[5].oc)) r_tri_view_tex(&q[3], &q[4], &q[5], TX_WATER);
                     }
         } }
     /* um pedaco por quadro; dois depois de um salto (carregar o jogo, acordar na vila), quando faltam muitos */
     if (vu1_ready())
-        for (a = 0; a < (miss > 12 && pre_ci < 0 ? 2 : 1); a++) if (bi[a] >= 0) ch_vu[bi[a]][bj[a]] = build_chunk(bi[a], bj[a]);
+        for (a = 0; a < (miss > 12 && pre_ci < 0 ? 2 : 1); a++) if (bi[a] >= 0) {
+            ch_vu[bi[a]][bj[a]] = build_chunk(bi[a], bj[a]);
+            if (ch_vu[bi[a]][bj[a]] < 0 && pre_ci < 0) ch_fail_pending = 1;   /* nao coube (pre_ci >= 0 = so a 1a passada) */
+        }
 }
 
 /* lenha e brasas: as chamas e a fumaca sao particulas (game.c, world_fires). As fogueiras dos acampamentos (s = 1) so ficam acesas a
