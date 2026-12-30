@@ -2862,6 +2862,21 @@ static void ee_tri(const VV *a, const VV *b, const VV *c, int tex, int mir)
     if (mir) r_tri_view_tex(a, c, b, tex); else r_tri_view_tex(a, b, c, tex);
 }
 
+/* o mesmo, nos dois sentidos, so para o lote que encosta na camera (near_batch): as
+   celulas do terreno tem a ordem dos vertices contraria a das estradas, pracas e
+   modelos (ter_tri contra emit_ee), e a VU1/GS nao descarta face traseira, mas o EE
+   descarta. Com um sentido so, o triangulo de celula que a VU1 largava na banda de
+   guarda era descartado de novo aqui e sobrava um buraco cinza no chao bem perto da
+   camera. Nos dois sentidos exatamente um passa pelo descarte (o outro morre na conta
+   da normal, antes de recortar), como na VU1, e o custo e so essa conta, nos poucos
+   triangulos que encostam na camera. Nao vale para ee_batch/ee_prop: la o descarte e
+   o que esconde a parede entre a camera e o jogador. */
+static void ee_tri_both(const VV *a, const VV *b, const VV *c, int tex)
+{
+    r_tri_view_tex(a, b, c, tex);
+    r_tri_view_tex(a, c, b, tex);
+}
+
 /* um lote inteiro pelo EE, que esconde as faces de tras: a camera esta dentro de uma casa e a parede nao pode tapar o jogador */
 static void ee_batch(int mesh, int b, const float *MV, int mir)
 {
@@ -2914,6 +2929,7 @@ static void near_batch(int mesh, int b, const float *MV, int mir, int *begun)
     int n, quad, tex, i, t, q, nf = 0;
     const float *v0 = vu1_batch_verts(mesh, b, &n, &quad, &tex), *v = v0;
     float k = inv_night();
+    (void)mir;   /* ee_tri_both nao precisa: um dos sentidos e a frente, espelhado ou nao */
     for (i = 0; i < n; i++, v += 16) {
         view_pt(&vv[i], MV, v[0], v[1], v[2]);
         fora[i] = (unsigned char)!r_vu_inside(&vv[i]);
@@ -2940,7 +2956,7 @@ static void near_batch(int mesh, int b, const float *MV, int mir, int *begun)
                 r_vv_prep(o);
                 fora[e[q]] |= 1;
             }
-            ee_tri(&vv[e[0]], &vv[e[1]], &vv[e[2]], tex, mir);
+            ee_tri_both(&vv[e[0]], &vv[e[1]], &vv[e[2]], tex);
         }
 }
 
