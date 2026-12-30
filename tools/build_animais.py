@@ -5,8 +5,8 @@ triangulos do modelo original entram, e a mesma malha cheia serve
 de perto e de longe (o corte e por distancia/neblina no jogo).
 
 Uso: python3 build_animais.py <pasta_com_glb> [dir_src]
-Espera fox.glb deer.glb stag.glb husky.glb horse.glb horse-white.glb
-cow.glb bull.glb donkey.glb na pasta.
+Espera fox.glb deer.glb stag.glb husky.glb cow.glb bull.glb na pasta.
+(Cavalos e burros sairam do jogo a pedido do Antonio, 2026-12-30.)
 
 Os clipes sao assados a 10 fps e so os usados pelo jogo (parado,
 andar, galopar, comer/pastar, levar golpe, morrer e o ataque, que
@@ -31,11 +31,8 @@ ANIMALS = [
     ("deer",  "deer.glb",        0.32),
     ("stag",  "stag.glb",        0.34),
     ("husky", "husky.glb",       0.26),
-    ("horse", "horse.glb",       0.36),
-    ("horsew", "horse-white.glb", 0.36),
     ("cow",   "cow.glb",         0.33),
     ("bull",  "bull.glb",        0.34),
-    ("donkey", "donkey.glb",     0.31),
 ]
 
 # ordem dos slots = SkinClipId (src/skin.h); slot sem clipe proprio repete o idle.

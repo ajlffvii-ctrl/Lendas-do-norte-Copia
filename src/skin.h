@@ -164,9 +164,8 @@ int skin_stat_ee(void);
 int skin_stat_full(void);
 int skin_stat_part(void);    /* indice da ultima parte desenhada pelo EE */
 
-extern const SkinModel skin_hero_m, skin_hero_f, skin_draugr, skin_wolf, skin_bear;
-extern const SkinModel skin_fox, skin_deer, skin_stag, skin_husky, skin_horse, skin_horsew,
-                       skin_cow, skin_bull, skin_donkey;   /* animais (tools/build_animais.py) */
+extern const SkinModel skin_hero_m, skin_hero_f, skin_draugr, skin_wolf;
+extern const SkinModel skin_fox, skin_deer, skin_stag, skin_husky, skin_cow, skin_bull;   /* animais (tools/build_animais.py) */
 #define SKIN_ALL_PARTS 0xFFFFFFFFu
 
 void skin_init(SkinAnim *a, int clip);
