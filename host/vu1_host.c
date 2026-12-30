@@ -62,7 +62,7 @@ void vu1_mesh_vertex_skin_tex(float x, float y, float z, float w0, float nx, flo
 { (void)u; (void)v; (void)tex; vu1_mesh_vertex(x, y, z, w0, nx, ny, nz, amb, r, g, b, bone0, bone1); }
 int vu1_mesh_count(void) { return vp_n; }
 int vu1_stream(const void *gs_packet, int qw) { (void)gs_packet; (void)qw; return 1; }
-void vu1_mesh_free(int mesh) { (void)mesh; }
+void vu1_mesh_free(int mesh) { (void)mesh; if (vp_n > 0) vp_n--; }   /* senao o teto de 1000 malhas acabava numa caminhada longa e tudo caia no EE */
 int vu1_fail_count;
 int vu1_hang_count;
 void vu1_mesh_head_tex(int mesh, int tex) { (void)mesh; (void)tex; }

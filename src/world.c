@@ -318,6 +318,7 @@ static int floor_div(int a, int b) { int q = a / b; return (a % b != 0 && (a < 0
    no nucleo, agora valida para o mundo inteiro (slots negativos inclusive). Devolve 1 se a
    planta existe naquele slot. E a fonte unica: a janela gera as plantas com ela e a sombra
    assada do chao consulta as plantas vizinhas com ela, entao sombra e planta nunca divergem. */
+static int plant_candidate_cached(int a, int b, int tree, float *ox, float *oz, float *os);
 static int plant_candidate(int a, int b, int tree, float *ox, float *oz, float *oy, float *os, int *omodel, float *oyaw)
 {
     float slot = tree ? PG_CELL / 3.0f : PG_CELL / 5.0f;
@@ -337,9 +338,8 @@ static int plant_candidate(int a, int b, int tree, float *ox, float *oz, float *
         int ci = floor_div(a, 5), cj = floor_div(b, 5), ta, tb;
         for (ta = ci * 3; ta < ci * 3 + 3; ta++)
             for (tb = cj * 3; tb < cj * 3 + 3; tb++) {
-                float tx, tz, ty2, ts, dx, dz;
-                int tm; float ty;
-                if (!plant_candidate(ta, tb, 1, &tx, &tz, &ty2, &ts, &tm, &ty)) continue;
+                float tx, tz, ts, dx, dz;
+                if (!plant_candidate_cached(ta, tb, 1, &tx, &tz, &ts)) continue;
                 dx = x - tx; dz = z - tz;
                 if (dx * dx + dz * dz < 1.4f * 1.4f) return 0;
             }
@@ -356,19 +356,22 @@ static int plant_candidate(int a, int b, int tree, float *ox, float *oz, float *
     return 1;
 }
 
-/* cache de candidatos durante a geracao de uma faixa: vertices vizinhos consultam quase
-   as mesmas plantas; sem ele, cada vertice reavaliava dezenas de slots. Vive na pilha de
-   quem gera (win_jobs_step), nao e tabela residente. */
-#define SHADE_CACHE_N 256
+/* Caches dos valores procedurais puros (planta do slot, altura e cor do vertice): a mesma
+   conta sempre da o mesmo resultado, entao o cache pode viver o jogo inteiro. Sem eles, gerar
+   uma faixa ou desenhar pelo EE um pedaco pendente reavaliava dezenas de slots/alturas por
+   vertice (sombra assada + estrada + ruido), e era isso que explodia o TER. So valem depois
+   que os objetos/locais existem (proc_cache_ready, no fim de world_init). */
+static int proc_cache_ready;
+#define SHADE_CACHE_N 4096
 typedef struct { int key; float x, z, s; } ShadeCache;
-static ShadeCache *shade_cache;
+static ShadeCache shade_cache[SHADE_CACHE_N];
 static int plant_candidate_cached(int a, int b, int tree, float *ox, float *oz, float *os)
 {
     float oy, oyaw;
     int model, ok;
-    if (!shade_cache) return plant_candidate(a, b, tree, ox, oz, &oy, os, &model, &oyaw);
+    if (!proc_cache_ready) return plant_candidate(a, b, tree, ox, oz, &oy, os, &model, &oyaw);
     {   int key = ((a + 2048) << 13) | ((b + 2048) << 1) | tree;
-        ShadeCache *e = &shade_cache[((unsigned)key * 2654435761u >> 24) & (SHADE_CACHE_N - 1)];
+        ShadeCache *e = &shade_cache[((unsigned)key * 2654435761u >> 20) & (SHADE_CACHE_N - 1)];
         if (e->key == key) {
             if (e->s <= 0.0f) return 0;
             *ox = e->x; *oz = e->z; *os = e->s;
@@ -870,11 +873,15 @@ static void win_vtex_set(int i,int j,int t){win_vtex[i][j/2] = (unsigned char)((
 /* fila de geracao: retangulos de vertices [i0,i1) x [j0,j1) em tres fases
    (0 = terreno, 1 = arvores, 2 = arbustos); row = linha/slot onde parou */
 typedef struct { short i0, i1, j0, j1, row, col; short px0, px1, pz0, pz1; unsigned char phase; } WinJob;
-#define WIN_MAX_JOBS 8
+#define WIN_MAX_JOBS 24   /* recentrar com fila pendente nao pode descartar a faixa nova */
 static WinJob win_jobs[WIN_MAX_JOBS];
 static int win_njobs;
 static float win_cam_x, win_cam_z;          /* camera, para gerar primeiro a faixa mais perto dela */
 static int win_gen_max_verts;               /* maior numero de vertices gerados num quadro */
+#ifdef HOST_BUILD
+static long dbg_vert_color, dbg_qheight, dbg_shift_frame, dbg_reset_frame, dbg_frame_no;
+static int dbg_gen_verts_frame, dbg_gen_checks_frame, dbg_finish_frame;
+#endif
 static long win_gen_total_verts;
 static int win_gen_frames;
 #ifdef HOST_BUILD
@@ -924,9 +931,24 @@ static void win_meshes_free_all(void)
 /* ---- acessores da grade global de vertices ----
    Dentro da janela e ja gerado: le a tabela. Fora dela ou numa faixa pendente: gera o
    mesmo valor proceduralmente (altura quantizada, cor com sol e sombra assada). */
+#define HGT_CACHE_N 8192
+static struct { int key; unsigned char enc; } hgt_cache[HGT_CACHE_N];
+static unsigned char qheight_enc(int i, int j)
+{
+    int key = ((i + 8192) << 16) | (j + 8192);
+    int slot = (int)(((unsigned)key * 2654435761u >> 19) & (HGT_CACHE_N - 1));
+    if (proc_cache_ready && hgt_cache[slot].key == key + 1) return hgt_cache[slot].enc;
+#ifdef HOST_BUILD
+    dbg_qheight++;
+#endif
+    {   unsigned char enc = hgt_enc(raw_height((float)i * W_CELL, (float)j * W_CELL));
+        if (proc_cache_ready) { hgt_cache[slot].key = key + 1; hgt_cache[slot].enc = enc; }
+        return enc;
+    }
+}
 static float qheight_grid(int i, int j)
 {
-    return hgt_lut[hgt_enc(raw_height((float)i * W_CELL, (float)j * W_CELL))];
+    return hgt_lut[qheight_enc(i, j)];
 }
 static int win_vert_ready(int li, int lj)
 {
@@ -970,13 +992,32 @@ static Col un565(unsigned short v)
 }
 /* cor e textura de um vertice da grade, geradas do zero: solo, sol e sombra assada, com a
    mesma quantizacao RGB565 de antes (inclusive a requantizacao depois da sombra) */
+#define COL_CACHE_N 4096
+static struct { int key; unsigned short bits; unsigned char tex; } col_cache[COL_CACHE_N];
 static Col vert_color_h(int i, int j, float h, int *tex, unsigned short *bits)
 {
     float x = (float)i * W_CELL, z = (float)j * W_CELL, sh;
-    V3 n = grid_normal(i, j);
-    unsigned short b = rgb565(colscale(ground_look(x, z, h, n, tex), sun_light(n)));
+    V3 n;
+    unsigned short b;
+    int key = ((i + 8192) << 16) | (j + 8192);
+    int slot = (int)(((unsigned)key * 2654435761u >> 20) & (COL_CACHE_N - 1));
+    if (proc_cache_ready && col_cache[slot].key == key + 1) {
+        if (tex) *tex = col_cache[slot].tex;
+        if (bits) *bits = col_cache[slot].bits;
+        return un565(col_cache[slot].bits);
+    }
+#ifdef HOST_BUILD
+    dbg_vert_color++;
+#endif
+    n = grid_normal(i, j);
+    {   int tx_;
+        b = rgb565(colscale(ground_look(x, z, h, n, &tx_), sun_light(n)));
+        if (tex) *tex = tx_;
+        if (proc_cache_ready) col_cache[slot].tex = (unsigned char)tx_;
+    }
     sh = shade_at(x, z);
     if (sh > 0.0f) b = rgb565(colscale(un565(b), 1.0f - sh));
+    if (proc_cache_ready) { col_cache[slot].key = key + 1; col_cache[slot].bits = b; }
     if (bits) *bits = b;
     return un565(b);
 }
@@ -1041,7 +1082,7 @@ static void win_gen_vert(int i, int j)
 {
     int gi = i + (int)(win_ox / W_CELL), gj = j + (int)(win_oz / W_CELL), tx;
     unsigned short bits;
-    unsigned char enc = hgt_enc(raw_height((float)gi * W_CELL, (float)gj * W_CELL));
+    unsigned char enc = qheight_enc(gi, gj);
     vert_color_h(gi, gj, hgt_lut[enc], &tx, &bits);
     win_hgt[i][j] = enc;
     win_vtex_set(i, j, tx);
@@ -1058,6 +1099,7 @@ static void win_gen_plant_row(const WinJob *jb, int a, int b_from, int b_to)
     float z0 = win_oz + (float)jb->pz0, z1 = win_oz + (float)jb->pz1;
     int b, b0 = (int)floorf(z0 / slot) - 1 + b_from, b1 = (int)floorf(z0 / slot) - 1 + b_to;
     (void)z1;
+    if ((float)(a + 1) * slot <= x0 || (float)a * slot >= x1) return;   /* slot fora da faixa: nem avalia */
     for (b = b0; b <= b1 && win_nplants < WIN_MAX_PLANTS; b++) {
         float x, z, y, sc, yaw;
         int model;
@@ -1089,9 +1131,6 @@ static void win_jobs_step(int vert_budget, int check_budget)
     if (!win_njobs) return;
 #endif
     win_gen_frames++;
-    {   ShadeCache cache[SHADE_CACHE_N];
-        memset(cache, 0, sizeof(cache));
-        shade_cache = cache;
     while (win_njobs > 0) {
         WinJob *jb = &win_jobs[0];
         int done = 0, ji, best_ji = 0;
@@ -1153,8 +1192,10 @@ static void win_jobs_step(int vert_budget, int check_budget)
                         sizeof(WinJob) * (size_t)(win_njobs - best_ji));
         }
     }
-    shade_cache = NULL;
-    }
+#ifdef HOST_BUILD
+    dbg_gen_verts_frame = verts; dbg_gen_checks_frame = checks;
+    if (vert_budget > 8192) dbg_finish_frame = 1;
+#endif
     win_gen_total_verts += verts;
     if (vert_budget <= 8192 && verts > win_gen_max_verts) win_gen_max_verts = verts;
 #ifdef HOST_BUILD
@@ -1173,12 +1214,27 @@ static void win_jobs_finish(void)
 
 /* plantas ordenadas por celula de 16 m (colisao e camera nao varrem a janela inteira);
    plantas geradas depois da ordenacao ficam no fim, fora do indice, ate a proxima */
+/* indice de celulas do prefixo ordenado [0, win_plants_sorted) */
+static void win_pg_rebuild(void)
+{
+    static unsigned short pos[WIN_CHUNKS * WIN_CHUNKS];
+    int k, c;
+    memset(pos, 0, sizeof(pos));
+    for (k = 0; k < win_plants_sorted; k++)
+        pos[(win_plants[k].x / 1024) * WIN_CHUNKS + win_plants[k].z / 1024]++;
+    for (c = k = 0; c < WIN_CHUNKS * WIN_CHUNKS; c++) {
+        win_pg_start[c] = (unsigned short)k;
+        k += pos[c];
+    }
+    win_pg_start[WIN_CHUNKS * WIN_CHUNKS] = (unsigned short)win_plants_sorted;
+}
 static void win_plants_sort(void)
 {
-    /* ordenacao por contagem de celula: o qsort de ~7 mil plantas a cada recentramento
-       era um pico no quadro; aqui e uma passada so, estavel */
+    /* ordenacao por contagem de celula, estavel, com copia sequencial (a permuta por ciclos
+       era acesso aleatorio e pesava no quadro em que a faixa terminava) */
     static unsigned short ord[WIN_MAX_PLANTS];
     static unsigned short pos[WIN_CHUNKS * WIN_CHUNKS];
+    static Plant tmp[WIN_MAX_PLANTS];
     int k, c;
     memset(pos, 0, sizeof(pos));
     for (k = 0; k < win_nplants; k++)
@@ -1191,20 +1247,8 @@ static void win_plants_sort(void)
     win_pg_start[WIN_CHUNKS * WIN_CHUNKS] = (unsigned short)win_nplants;
     for (k = 0; k < win_nplants; k++)
         ord[pos[(win_plants[k].x / 1024) * WIN_CHUNKS + win_plants[k].z / 1024]++] = (unsigned short)k;
-    for (k = 0; k < win_nplants; k++) {   /* permuta no lugar, seguindo os ciclos */
-        Plant tmp;
-        int i = k;
-        if (ord[i] == i) continue;
-        tmp = win_plants[i];
-        while (ord[i] != k) {
-            int src = ord[i];
-            win_plants[i] = win_plants[src];
-            ord[i] = (unsigned short)i;
-            i = src;
-        }
-        win_plants[i] = tmp;
-        ord[i] = (unsigned short)i;
-    }
+    for (k = 0; k < win_nplants; k++) tmp[k] = win_plants[ord[k]];
+    memcpy(win_plants, tmp, sizeof(Plant) * (size_t)win_nplants);
     win_plants_sorted = win_nplants;
 }
 
@@ -1300,6 +1344,9 @@ static void win_reset(float ox, float oz)
     win_nplants = 0; win_plants_sorted = 0; win_njobs = 0;
     win_ready = 1;
     win_regens++;
+#ifdef HOST_BUILD
+    dbg_reset_frame = dbg_frame_no;
+#endif
     win_queue_rects(full, pfull, 1);
     win_jobs_finish();          /* a janela e o terreno inteiro: sem ela nao ha chao */
     win_plants_sort();
@@ -1315,6 +1362,37 @@ static void win_shift(float nox, float noz)
     int i0 = dx > 0 ? 0 : -dx, i1 = dx > 0 ? WIN_NV - dx : WIN_NV;
     int j0 = dz > 0 ? 0 : -dz, j1 = dz > 0 ? WIN_NV - dz : WIN_NV;
     int i, j, k, rects[2][4], prects[2][4], nr = 0;
+    /* fila pendente: os retangulos sao locais a janela, entao traduz e recorta para a nova.
+       Sem isso, o trabalho pendente passava a apontar para outra area (gerando de novo o que
+       ja estava pronto, marcando pedaco visivel como pendente e duplicando planta ao voltar).
+       Terreno recomeca o retangulo (mesmos valores, com cache e barato); planta mantem o
+       progresso (a linha e o slot global) e o recorte evita gerar fora da janela, que seria
+       duplicado quando a faixa nova cobrisse a area de novo. */
+    {   int w = 0;
+        for (k = 0; k < win_njobs; k++) {
+            WinJob jb = win_jobs[k];
+            jb.i0 = (short)(jb.i0 - dx); jb.i1 = (short)(jb.i1 - dx);
+            jb.j0 = (short)(jb.j0 - dz); jb.j1 = (short)(jb.j1 - dz);
+            jb.px0 = (short)(jb.px0 - (int)dxm); jb.px1 = (short)(jb.px1 - (int)dxm);
+            jb.pz0 = (short)(jb.pz0 - (int)dzm); jb.pz1 = (short)(jb.pz1 - (int)dzm);
+            if (jb.phase == 0) {
+                if (jb.i0 < 0) jb.i0 = 0;
+                if (jb.j0 < 0) jb.j0 = 0;
+                if (jb.i1 > WIN_NV) jb.i1 = WIN_NV;
+                if (jb.j1 > WIN_NV) jb.j1 = WIN_NV;
+                if (jb.i1 <= jb.i0 || jb.j1 <= jb.j0) continue;
+                jb.row = 0; jb.col = 0;
+            } else {
+                if (jb.px0 < 0) jb.px0 = 0;
+                if (jb.pz0 < 0) jb.pz0 = 0;
+                if (jb.px1 > WIN_CELLS * 2) jb.px1 = WIN_CELLS * 2;
+                if (jb.pz1 > WIN_CELLS * 2) jb.pz1 = WIN_CELLS * 2;
+                if (jb.px1 <= jb.px0 || jb.pz1 <= jb.pz0) continue;
+            }
+            win_jobs[w++] = jb;
+        }
+        win_njobs = w;
+    }
     /* tabelas: copia a sobreposicao (destino i,j vem da origem i+dx, j+dz) */
     for (k = 0; k < i1 - i0; k++) {
         int di = dx > 0 ? i0 + k : i1 - 1 - k, si = di + dx;
@@ -1323,7 +1401,7 @@ static void win_shift(float nox, float noz)
         memmove(&win_vtex[di][j0 / 2], &win_vtex[si][(j0 + dz) / 2], (size_t)((j1 - j0 + 1) / 2));
     }
     /* plantas que continuam na janela: ajusta a posicao relativa, descarta as que sairam */
-    {   int w = 0;
+    {   int w = 0, w_sorted = 0;
         for (k = 0; k < win_nplants; k++) {
             Plant p = win_plants[k];
             float x = win_ox + (float)p.x / 64.0f, z = win_oz + (float)p.z / 64.0f;
@@ -1331,9 +1409,11 @@ static void win_shift(float nox, float noz)
                 z < noz || z >= noz + WIN_CELLS * W_CELL) continue;
             p.x = (unsigned short)((x - nox) * 64.0f + 0.5f);
             p.z = (unsigned short)((z - noz) * 64.0f + 0.5f);
+            if (k < win_plants_sorted) w_sorted++;
             win_plants[w++] = p;
         }
         win_nplants = w;
+        win_plants_sorted = w_sorted;   /* a ordem por celula se mantem: os indices so traduzem */
     }
     /* malhas dos pedacos: as que saem sao liberadas, as que ficam sao deslocadas */
     {   int dcx = dx / CHUNK, dcz = dz / CHUNK;
@@ -1366,7 +1446,10 @@ static void win_shift(float nox, float noz)
         memcpy(win_ch_lamp, tlamp, sizeof(win_ch_lamp));
     }
     win_ox = nox; win_oz = noz;
-    win_plants_sort();          /* as retidas ja ficam indexadas; as da faixa nova entram no fim */
+#ifdef HOST_BUILD
+    dbg_shift_frame = dbg_frame_no;
+#endif
+    win_pg_rebuild();           /* so o indice; as da faixa nova entram no fim, fora dele */
     win_regens++;
     /* faixas novas: a de x inteira e a de z so na parte que ja era valida */
     if (dx > 0) {
@@ -1398,7 +1481,7 @@ static void win_shift(float nox, float noz)
    se a camera ja esta perto do que falta gerar */
 static void win_step_for(float x, float z)
 {
-    int vb = 48, cb = 96, k;   /* a faixa nasce longe da neblina: gerar devagar nao aparece e nao pesa */
+    int vb = 128, cb = 192, k;   /* com os caches, gerar a faixa inteira leva ~130 quadros: termina muito antes de ela entrar na neblina */
     win_cam_x = x; win_cam_z = z;
     if (win_njobs > 0) {
         float best = 1e9f;
@@ -1412,8 +1495,8 @@ static void win_step_for(float x, float z)
             d = sqrtf(dx * dx + dz * dz);
             if (d < best) best = d;
         }
-        if (best < 56.0f) { vb = 1024; cb = 512; }   /* teto: 4096 vertices num quadro era o pico da queda */
-        else if (best < 80.0f) { vb = 384; cb = 256; }
+        if (best < 56.0f) { vb = 384; cb = 384; }   /* teto baixo: o que falta aparece pelo caminho procedural com cache, sem pico */
+        else if (best < 80.0f) { vb = 256; cb = 256; }
     }
     win_jobs_step(vb, cb);
     if (!win_njobs && win_plants_sorted < win_nplants) win_plants_sort();
@@ -1422,7 +1505,7 @@ static void win_step_for(float x, float z)
 /* garante a janela cobrindo (x, z) com folga; recentra em passos de 128 m */
 static void win_ensure(float x, float z)
 {
-    float ox, oz, margin;
+    float ox, oz;
 #ifdef HOST_BUILD
     static int stat_frames;
     if (getenv("WINSTAT") && ++stat_frames % 1800 == 0) win_stat("periodica");
@@ -1438,10 +1521,11 @@ static void win_ensure(float x, float z)
         win_reset(ox, oz);                /* teleporte: sem sobreposicao para reciclar */
         return;
     }
-    margin = fminf(fminf(x - win_ox, win_ox + WIN_CELLS * W_CELL - x),
-                   fminf(z - win_oz, win_oz + WIN_CELLS * W_CELL - z));
-    if (win_njobs > 0 && margin > 64.0f) { win_step_for(x, z); return; }
-    if (win_njobs > 0) win_jobs_finish();  /* encostou na beirada com fila: nao deixa buraco */
+    /* recentra na hora, mesmo com fila pendente (win_shift traduz o trabalho). Antes o
+       recentramento esperava a fila acabar: andando, a margem so caia a 64 m com a faixa
+       ainda gerando, e ai a fila inteira terminava sincrona num quadro + faixa dobrada perto
+       da camera -- era o pico de TER de 91 ms. Nao ha buraco: o que esta pendente e gerado
+       proceduralmente (com cache) ate a faixa ficar pronta. */
     win_shift(ox, oz);
     win_step_for(x, z);
 }
@@ -2563,6 +2647,7 @@ void world_init(void)
 
     list_lamps();
     skyline_build();
+    proc_cache_ready = 1;   /* objetos e locais prontos: os valores procedurais nao mudam mais */
     win_ensure(VILLAGE_X, VILLAGE_Z);   /* a janela nasce em Pedrafria, ja com vegetacao e sombra */
 
 }
@@ -2904,6 +2989,11 @@ void world_draw_terrain(void)
     int nlights = r_light_count();
     float linv = inv_night();
     static const V3 up_n = { 0.0f, 1.0f, 0.0f };
+#ifdef HOST_BUILD
+    double dbg_t0 = ter_now(), dbg_ensure = 0, dbg_build = 0;
+    long dbg_vc0 = dbg_vert_color, dbg_qh0 = dbg_qheight, dbg_ee0 = ter_ee;
+    dbg_frame_no++; dbg_gen_verts_frame = dbg_gen_checks_frame = dbg_finish_frame = 0;
+#endif
     r_view_matrix(V);
     memcpy(ee_V, V, sizeof(V));
     ee_linv = linv;
@@ -2936,7 +3026,7 @@ void world_draw_terrain(void)
         }
     }
 #ifdef HOST_BUILD
-    { double t0_ = ter_now(), dt_; win_ensure(cp0.x, cp0.z); dt_ = ter_now() - t0_; ter_ensure_ms += dt_; if (dt_ > ter_ensure_max) ter_ensure_max = dt_; }
+    { double t0_ = ter_now(), dt_; win_ensure(cp0.x, cp0.z); dt_ = ter_now() - t0_; dbg_ensure = dt_; ter_ensure_ms += dt_; if (dt_ > ter_ensure_max) ter_ensure_max = dt_; }
 #else
     win_ensure(cp0.x, cp0.z);   /* a janela e o terreno inteiro, em qualquer lugar do mundo */
 #endif
@@ -3127,13 +3217,28 @@ void world_draw_terrain(void)
             }
         }
 #ifdef HOST_BUILD
-        { double dt_ = ter_now() - t0_; ter_build_ms += dt_; if (dt_ > ter_build_max) ter_build_max = dt_; } }
+        { double dt_ = ter_now() - t0_; dbg_build = dt_; ter_build_ms += dt_; if (dt_ > ter_build_max) ter_build_max = dt_; } }
         if (getenv("TERSTAT") && ++ter_frames % 600 == 0) {
             fprintf(stderr, "TERSTAT 600q: ee %.1f vu %.1f perto %.1f pedacos/q, faltando %.1f/q, "
                             "montagem %.3f (pico %.3f) ms/q, janela %.3f (pico %.3f) ms/q, raio %.0f\n",
                     ter_ee / 600.0, ter_vu / 600.0, ter_near / 600.0, ter_miss / 600.0,
                     ter_build_ms / 600.0, ter_build_max, ter_ensure_ms / 600.0, ter_ensure_max, ch_r);
             ter_ee = ter_vu = ter_near = ter_miss = 0; ter_build_ms = ter_ensure_ms = ter_build_max = ter_ensure_max = 0;
+        }
+        if (getenv("TERWORST")) {
+            double tot = ter_now() - dbg_t0, lim = atof(getenv("TERWORST"));
+            static double worst;
+            if (tot > worst) worst = tot;
+            if (tot > lim)
+                fprintf(stderr, "TERWORST q%ld tot %.3f ensure %.3f build %.3f resto %.3f cam %.0f,%.0f win %.0f,%.0f "
+                                "ee_ped %ld miss %d vmiss %d jobs %d genv %d genc %d vertcol %ld qheight %ld "
+                                "shift %ld reset %ld finish %d pior %.3f\n",
+                        dbg_frame_no, tot, dbg_ensure, dbg_build, tot - dbg_ensure - dbg_build,
+                        cp0.x, cp0.z, win_ox, win_oz, ter_ee - dbg_ee0, miss, vmiss, win_njobs,
+                        dbg_gen_verts_frame, dbg_gen_checks_frame,
+                        dbg_vert_color - dbg_vc0, dbg_qheight - dbg_qh0,
+                        dbg_frame_no - dbg_shift_frame, dbg_frame_no - dbg_reset_frame,
+                        dbg_finish_frame, worst);
         }
 #endif
     }
