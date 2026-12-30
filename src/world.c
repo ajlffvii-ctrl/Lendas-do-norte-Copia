@@ -770,14 +770,10 @@ static void villages_extra(void)
 
 /* encosta ingreme: textura projetada de lado (no plano vertical mais de frente para a face), sem esticar */
 static const int ter_tri[6][2] = { {0,0}, {1,1}, {1,0}, {0,0}, {0,1}, {1,1} };
-static int steep_uv(int x0, int z0, int t, float uv[3][2])
+static int steep_uv_pts(const V3 p[3], float uv[3][2])
 {
-    V3 p[3], n;
+    V3 n;
     int k;
-    for (k = 0; k < 3; k++) {
-        int xi = x0 + ter_tri[t * 3 + k][0], zi = z0 + ter_tri[t * 3 + k][1];
-        p[k] = v3((float)xi * W_CELL, grid_h(xi, zi), (float)zi * W_CELL);
-    }
     n = v3norm(v3cross(v3sub(p[1], p[0]), v3sub(p[2], p[0])));
     if (fabsf(n.y) >= 0.72f) return 0;
     for (k = 0; k < 3; k++) {
@@ -785,6 +781,16 @@ static int steep_uv(int x0, int z0, int t, float uv[3][2])
         uv[k][1] = -p[k].y * T_UV;
     }
     return 1;
+}
+static int steep_uv(int x0, int z0, int t, float uv[3][2])
+{
+    V3 p[3];
+    int k;
+    for (k = 0; k < 3; k++) {
+        int xi = x0 + ter_tri[t * 3 + k][0], zi = z0 + ter_tri[t * 3 + k][1];
+        p[k] = v3((float)xi * W_CELL, grid_h(xi, zi), (float)zi * W_CELL);
+    }
+    return steep_uv_pts(p, uv);
 }
 
 /* cor do solo sem a luz e a textura dele */
@@ -1010,6 +1016,19 @@ static int grid_cell_tex(int i, int j)
             if (a0 == pri[q] || a1 == pri[q] || a2 == pri[q]) { best = pri[q]; break; }
     }
     if (best == TX_GRASS) {
+        /* medir estrada/vila celula a celula pesava na montagem e no desenho pelo EE:
+           uma medida no centro do pedaco diz se alguma celula dele pode ser lisa */
+        static int liso_ci = 0x7fffffff, liso_cj, liso_ok;
+        int ci = i >= 0 ? i / CHUNK : -((-i + CHUNK - 1) / CHUNK);
+        int cj = j >= 0 ? j / CHUNK : -((-j + CHUNK - 1) / CHUNK);
+        if (ci != liso_ci || cj != liso_cj) {
+            float cx = ((float)(ci * CHUNK) + CHUNK * 0.5f) * W_CELL;
+            float cz = ((float)(cj * CHUNK) + CHUNK * 0.5f) * W_CELL;
+            liso_ci = ci; liso_cj = cj;
+            liso_ok = road_dist(cx, cz) < 2.7f + 10.5f || world_village_dist(cx, cz) < 9.5f + 10.5f ||
+                      (cx > CEM_X - 35.0f && cx < CEM_X + 35.0f && cz > CEM_Z - 35.0f && cz < CEM_Z + 35.0f);
+        }
+        if (!liso_ok) return best;
         if (road_dist(x, z) < 2.7f || world_village_dist(x, z) < 9.5f) return VT_LISO;
         if (x > CEM_X - 24.0f && x < CEM_X + 24.0f && z > CEM_Z - 24.0f && z < CEM_Z + 24.0f)
             for (q = 0; q < n_nog; q++)
@@ -1154,22 +1173,38 @@ static void win_jobs_finish(void)
 
 /* plantas ordenadas por celula de 16 m (colisao e camera nao varrem a janela inteira);
    plantas geradas depois da ordenacao ficam no fim, fora do indice, ate a proxima */
-static int plant_cell_cmp(const void *pa, const void *pb)
-{
-    const Plant *a = (const Plant *)pa, *b = (const Plant *)pb;
-    int ca = (a->x / 1024) * WIN_CHUNKS + a->z / 1024;
-    int cb = (b->x / 1024) * WIN_CHUNKS + b->z / 1024;
-    return ca < cb ? -1 : ca > cb ? 1 : 0;
-}
 static void win_plants_sort(void)
 {
+    /* ordenacao por contagem de celula: o qsort de ~7 mil plantas a cada recentramento
+       era um pico no quadro; aqui e uma passada so, estavel */
+    static unsigned short ord[WIN_MAX_PLANTS];
+    static unsigned short pos[WIN_CHUNKS * WIN_CHUNKS];
     int k, c;
-    qsort(win_plants, (size_t)win_nplants, sizeof(Plant), plant_cell_cmp);
-    for (c = 0, k = 0; c < WIN_CHUNKS * WIN_CHUNKS; c++) {
+    memset(pos, 0, sizeof(pos));
+    for (k = 0; k < win_nplants; k++)
+        pos[(win_plants[k].x / 1024) * WIN_CHUNKS + win_plants[k].z / 1024]++;
+    for (c = k = 0; c < WIN_CHUNKS * WIN_CHUNKS; c++) {
         win_pg_start[c] = (unsigned short)k;
-        while (k < win_nplants && (win_plants[k].x / 1024) * WIN_CHUNKS + win_plants[k].z / 1024 == c) k++;
+        k += pos[c];
+        pos[c] = win_pg_start[c];
     }
     win_pg_start[WIN_CHUNKS * WIN_CHUNKS] = (unsigned short)win_nplants;
+    for (k = 0; k < win_nplants; k++)
+        ord[pos[(win_plants[k].x / 1024) * WIN_CHUNKS + win_plants[k].z / 1024]++] = (unsigned short)k;
+    for (k = 0; k < win_nplants; k++) {   /* permuta no lugar, seguindo os ciclos */
+        Plant tmp;
+        int i = k;
+        if (ord[i] == i) continue;
+        tmp = win_plants[i];
+        while (ord[i] != k) {
+            int src = ord[i];
+            win_plants[i] = win_plants[src];
+            ord[i] = (unsigned short)i;
+            i = src;
+        }
+        win_plants[i] = tmp;
+        ord[i] = (unsigned short)i;
+    }
     win_plants_sorted = win_nplants;
 }
 
@@ -1363,7 +1398,7 @@ static void win_shift(float nox, float noz)
    se a camera ja esta perto do que falta gerar */
 static void win_step_for(float x, float z)
 {
-    int vb = 96, cb = 192, k;
+    int vb = 48, cb = 96, k;   /* a faixa nasce longe da neblina: gerar devagar nao aparece e nao pesa */
     win_cam_x = x; win_cam_z = z;
     if (win_njobs > 0) {
         float best = 1e9f;
@@ -1377,8 +1412,8 @@ static void win_step_for(float x, float z)
             d = sqrtf(dx * dx + dz * dz);
             if (d < best) best = d;
         }
-        if (best < 56.0f) { vb = 4096; cb = 2048; }
-        else if (best < 80.0f) { vb = 1280; cb = 1024; }
+        if (best < 56.0f) { vb = 1024; cb = 512; }   /* teto: 4096 vertices num quadro era o pico da queda */
+        else if (best < 80.0f) { vb = 384; cb = 256; }
     }
     win_jobs_step(vb, cb);
     if (!win_njobs && win_plants_sorted < win_nplants) win_plants_sort();
@@ -2177,21 +2212,30 @@ static void chunk_plaza(int ci, int cj, int detail, GEmit emit)
 static void chunk_cells(int ci, int cj, GEmit emit)
 {
     V3 L[12];
-    int nl = chunk_lamps(ci, cj, L, 12), k, t, q;
+    static GVert gv[CHUNK + 1][CHUNK + 1];
+    int nl = chunk_lamps(ci, cj, L, 12), k, t, q, a, b;
+    for (a = 0; a <= CHUNK; a++)            /* cada canto uma vez (antes eram 4 leituras por celula) */
+        for (b = 0; b <= CHUNK; b++) {
+            int xi = ci * CHUNK + a, zi = cj * CHUNK + b;
+            Col c = grid_col(xi, zi);
+            GVert *g = &gv[a][b];
+            g->x = (float)xi * W_CELL; g->z = (float)zi * W_CELL; g->y = grid_h(xi, zi);
+            g->r = c.r; g->g = c.g; g->b = c.b;
+            g->u = g->x * T_UV; g->v = g->z * T_UV;
+            g->nl = nl ? lamp_ground(v3(g->x, g->y, g->z), L, nl) : 0.0f;
+        }
     for (k = 0; k < CHUNK * CHUNK; k++) {
-        int x0 = ci * CHUNK + cell_ord[k] / CHUNK, z0 = cj * CHUNK + cell_ord[k] % CHUNK, tex = grid_cell_tex(x0, z0), st[2];
+        int ca = cell_ord[k] / CHUNK, cb = cell_ord[k] % CHUNK;
+        int x0 = ci * CHUNK + ca, z0 = cj * CHUNK + cb, tex = grid_cell_tex(x0, z0), st[2];
         if (tex == VT_LISO) tex = TX_GRASS;
         float suv[2][3][2];
         GVert f[4];
-        for (q = 0; q < 4; q++) {                 /* em volta: triangulos (0 1 2) e (0 2 3), a mesma diagonal de world_height */
-            int xi = x0 + (q == 2 || q == 3), zi = z0 + (q == 1 || q == 2);
-            Col c = grid_col(xi, zi);
-            f[q].x = (float)xi * W_CELL; f[q].z = (float)zi * W_CELL; f[q].y = grid_h(xi, zi);
-            f[q].r = c.r; f[q].g = c.g; f[q].b = c.b;
-            f[q].u = f[q].x * T_UV; f[q].v = f[q].z * T_UV;
-            f[q].nl = nl ? lamp_ground(v3(f[q].x, f[q].y, f[q].z), L, nl) : 0.0f;
-        }
-        st[0] = steep_uv(x0, z0, 1, suv[0]); st[1] = steep_uv(x0, z0, 0, suv[1]);     /* (0 1 2) e o triangulo 1 de ter_tri */
+        V3 p[3];
+        f[0] = gv[ca][cb]; f[1] = gv[ca + 1][cb]; f[2] = gv[ca + 1][cb + 1]; f[3] = gv[ca][cb + 1];
+        p[0] = v3(f[0].x, f[0].y, f[0].z); p[1] = v3(f[3].x, f[3].y, f[3].z); p[2] = v3(f[2].x, f[2].y, f[2].z);
+        st[0] = steep_uv_pts(p, suv[0]);
+        p[1] = v3(f[2].x, f[2].y, f[2].z); p[2] = v3(f[1].x, f[1].y, f[1].z);
+        st[1] = steep_uv_pts(p, suv[1]);     /* (0 1 2) e o triangulo 1 de ter_tri */
         if (st[0] && st[1] && !memcmp(suv[0][0], suv[1][0], sizeof(suv[0][0])) && !memcmp(suv[0][2], suv[1][1], sizeof(suv[0][0]))) {
             for (q = 0; q < 4; q++) { const float *w = q < 3 ? suv[0][q] : suv[1][2]; f[q].u = w[0]; f[q].v = w[1]; }
             st[0] = st[1] = 0;
@@ -2215,6 +2259,12 @@ static void chunk_cells(int ci, int cj, GEmit emit)
 static unsigned char pre_face[PRE_MAX];                 /* as faces da primeira passada: textura (0x80 = quadrilatero) */
 static int pre_n, pre_ci = -1, pre_cj;
 static int ch_fail_pending;   /* um pedaco de terreno nao coube: encolhe o raio um pouco no proximo quadro */
+#ifdef HOST_BUILD
+/* medicao do TER no simulador (TERSTAT=1): separa varredura/desenho, montagem de malha e janela */
+static long ter_frames, ter_ee, ter_vu, ter_near, ter_miss;
+static double ter_build_ms, ter_ensure_ms, ter_build_max, ter_ensure_max;
+static double ter_now(void) { return (double)clock() * 1000.0 / (double)CLOCKS_PER_SEC; }
+#endif
 static void emit_count(const GVert *q, int n, int tex)
 {
     int kind = vu1_tex_static(tex);
@@ -2246,7 +2296,7 @@ static int build_chunk(int i, int j)
         pre_n = 0;
         chunk_cells(i, j, emit_count); chunk_roads(i, j, 1, emit_count); chunk_plaza(i, j, 1, emit_count);
         pre_ci = i; pre_cj = j;
-        if (pre_n > 250) return -1;
+        if (pre_n > 140) return -1;   /* pesado: segunda passada no proximo quadro, sem pico */
     }
     pre_ci = -1;
     if (!vu1_mesh_begin2(pre_n * 2 + 2)) return -1;
@@ -2847,8 +2897,9 @@ void world_draw_terrain(void)
 {
     static VV vv[CHUNK + 1][CHUNK + 1];
     float V[12];
-    int ci, cj, a, b, miss = 0, bi[2] = { -1, -1 }, bj[2] = { -1, -1 };
-    float bd[2] = { 1e9f, 1e9f }, ch_r;
+    int ci, cj, a, b, miss = 0, vmiss = 0, bi[2] = { -1, -1 }, bj[2] = { -1, -1 };
+    int vi[2] = { -1, -1 }, vj[2] = { -1, -1 };
+    float bd[2] = { 1e9f, 1e9f }, vd[2] = { 1e9f, 1e9f }, ch_r;
     V3 cp0 = r_cam_pos();
     int nlights = r_light_count();
     float linv = inv_night();
@@ -2884,7 +2935,11 @@ void world_draw_terrain(void)
             for (a = 0; a < PM_COUNT * 2; a++) if (prop_lit[a] == 2) prop_lit[a] = 1;
         }
     }
+#ifdef HOST_BUILD
+    { double t0_ = ter_now(), dt_; win_ensure(cp0.x, cp0.z); dt_ = ter_now() - t0_; ter_ensure_ms += dt_; if (dt_ > ter_ensure_max) ter_ensure_max = dt_; }
+#else
     win_ensure(cp0.x, cp0.z);   /* a janela e o terreno inteiro, em qualquer lugar do mundo */
+#endif
     terrain_lights();
     {   int wci = (int)floorf((cp0.x - win_ox) / (CHUNK * W_CELL));
         int wcj = (int)floorf((cp0.z - win_oz) / (CHUNK * W_CELL));
@@ -2918,13 +2973,20 @@ void world_draw_terrain(void)
                 }
                 if (dc2 > far_r * far_r && dc2 >= ch_r * ch_r) continue;   /* alem da neblina e fora do streaming */
                 dc = sqrtf(dc2);
-                if (win_vu[ci][cj] < 0 && dc < ch_r && win_chunk_ready(ci, cj) && vu1_ready()) {
-                    miss++;
-                    if (dc < bd[0]) { bd[1] = bd[0]; bi[1] = bi[0]; bj[1] = bj[0]; bd[0] = dc; bi[0] = ci; bj[0] = cj; }
-                    else if (dc < bd[1]) { bd[1] = dc; bi[1] = ci; bj[1] = cj; }
+                {   int vis = dc - rad <= 56.0f && r_sphere_visible(c, rad);
+                    if (win_vu[ci][cj] < 0 && dc < ch_r && win_chunk_ready(ci, cj) && vu1_ready()) {
+                        miss++;
+                        if (dc < bd[0]) { bd[1] = bd[0]; bi[1] = bi[0]; bj[1] = bj[0]; bd[0] = dc; bi[0] = ci; bj[0] = cj; }
+                        else if (dc < bd[1]) { bd[1] = dc; bi[1] = ci; bj[1] = cj; }
+                        /* visivel sem malha e desenhado pelo EE todo quadro: monta esses primeiro */
+                        if (vis) {
+                            vmiss++;
+                            if (dc < vd[0]) { vd[1] = vd[0]; vi[1] = vi[0]; vj[1] = vj[0]; vd[0] = dc; vi[0] = ci; vj[0] = cj; }
+                            else if (dc < vd[1]) { vd[1] = dc; vi[1] = ci; vj[1] = cj; }
+                        }
+                    }
+                    if (!vis) continue;   /* fora da tela ou inteiro alem da neblina */
                 }
-                if (!r_sphere_visible(c, rad)) continue;
-                if (dc - rad > 56.0f) continue;   /* pedaco inteiro alem da neblina: so pintava a cor dela por cima do horizonte */
 
                 if (vu1_active() && win_vu[ci][cj] >= 0) {
                     int mesh = win_vu[ci][cj], nb = vu1_mesh_batches(mesh);
@@ -2933,6 +2995,9 @@ void world_draw_terrain(void)
                     float ex = fabsf(cp0.x - c.x) - 8.0f, ez = fabsf(cp0.z - c.z) - 8.0f;
                     if (win_ch_lamp[ci][cj] == 1) { vu1_mesh_lamps(mesh, world_lamp_k(), LAMP_K); win_ch_lamp[ci][cj] = 2; }
                     if (ex > 6.0f || ez > 6.0f) {
+#ifdef HOST_BUILD
+                        ter_vu++;
+#endif
                         vu1_draw_static(mesh);
                         if (win_wvu[ci][cj] >= 0) vu1_draw_static(win_wvu[ci][cj]);
                         continue;
@@ -2941,6 +3006,9 @@ void world_draw_terrain(void)
                        camera ou saem muito pelos lados vao pelo EE (que recorta) */
                     if (nb > 0 && vu1_room(nb * 3)) {
                         int bb, begun = 0;
+#ifdef HOST_BUILD
+                        ter_near++;
+#endif
                         for (bb = 0; bb < nb; bb++) {
                             const float *sp = vu1_batch_sphere(mesh, bb);
                             float r = sp[3] * 1.05f;
@@ -2957,6 +3025,9 @@ void world_draw_terrain(void)
                     }
                 }
 
+#ifdef HOST_BUILD
+                ter_ee++;
+#endif
                 /* sem malha ainda (ou perto demais da camera): o EE desenha o pedaco inteiro,
                    com estradas, pracas, lampioes e fogueiras */
                 for (a = 0; a <= CHUNK; a++)
@@ -3003,7 +3074,7 @@ void world_draw_terrain(void)
                     }
                 /* estradas e pracas: completas so perto (no PC sempre passam por aqui). Medir a estrada custa caro: num pedaco de longe
                    que ja vai ganhar a malha da VU1 (um por quadro), ela espera a malha */
-                if (!vu1_active() || dc < 40.0f || dc >= ch_r) {
+                if (!vu1_active() || dc < 34.0f || dc >= ch_r) {
                     chunk_plaza(gci, gcj, dc < 34.0f, emit_ee);
                     chunk_roads(gci, gcj, dc < 34.0f, emit_ee);
                 }
@@ -3031,8 +3102,20 @@ void world_draw_terrain(void)
                         }
             }
         /* um pedaco por quadro; dois depois de um salto, quando faltam muitos. Os mais perto primeiro. */
+#ifdef HOST_BUILD
+        ter_miss += miss;
+        { double t0_ = ter_now();
+#endif
         if (vu1_ready()) {
-            int budget = miss > 12 && pre_ci < 0 ? 2 : 1;
+            int budget;
+            if (vmiss > 0) {   /* o que esta na tela sem malha custa EE todo quadro: sai da fila primeiro */
+                if (vi[0] != bi[0] || vj[0] != bj[0]) {
+                    if (vi[0] != bi[1] || vj[0] != bj[1]) { bi[1] = bi[0]; bj[1] = bj[0]; }
+                    bi[0] = vi[0]; bj[0] = vj[0];
+                }
+                if (vmiss >= 3 && pre_ci < 0) { bi[1] = vi[1]; bj[1] = vj[1]; }
+            }
+            budget = (vmiss >= 3 || miss > 12) && pre_ci < 0 ? 2 : 1;
             for (a = 0; a < budget && bi[a] >= 0; a++) {
                 int gci = (int)(win_ox / (CHUNK * W_CELL)) + bi[a];
                 int gcj = (int)(win_oz / (CHUNK * W_CELL)) + bj[a];
@@ -3043,6 +3126,16 @@ void world_draw_terrain(void)
                 if (pre_ci >= 0) break;   /* 1a passada de pedaco pesado: a 2a e no proximo quadro */
             }
         }
+#ifdef HOST_BUILD
+        { double dt_ = ter_now() - t0_; ter_build_ms += dt_; if (dt_ > ter_build_max) ter_build_max = dt_; } }
+        if (getenv("TERSTAT") && ++ter_frames % 600 == 0) {
+            fprintf(stderr, "TERSTAT 600q: ee %.1f vu %.1f perto %.1f pedacos/q, faltando %.1f/q, "
+                            "montagem %.3f (pico %.3f) ms/q, janela %.3f (pico %.3f) ms/q, raio %.0f\n",
+                    ter_ee / 600.0, ter_vu / 600.0, ter_near / 600.0, ter_miss / 600.0,
+                    ter_build_ms / 600.0, ter_build_max, ter_ensure_ms / 600.0, ter_ensure_max, ch_r);
+            ter_ee = ter_vu = ter_near = ter_miss = 0; ter_build_ms = ter_ensure_ms = ter_build_max = ter_ensure_max = 0;
+        }
+#endif
     }
 }
 

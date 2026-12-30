@@ -49,8 +49,8 @@ int vu1_frame_id(void) { return vp_fid; }
 void vu1_mesh_set_positions(int mesh, const unsigned short *idx, const unsigned char *tri_flags,
                             const float (*p)[3], const float (*n)[3])
 { (void)mesh; (void)idx; (void)tri_flags; (void)p; (void)n; }
-int vu1_mesh_batches(int mesh) { (void)mesh; return 0; }
-const float *vu1_batch_sphere(int mesh, int b) { (void)mesh; (void)b; return 0; }
+int vu1_mesh_batches(int mesh) { (void)mesh; return vprof() ? 8 : 0; }  /* VUPROF: lotes como no PS2, senao o pedaco perto caia inteiro no EE e a medida nao era a do console */
+const float *vu1_batch_sphere(int mesh, int b) { static const float sp[4] = { 0, 0, 0, 1 }; (void)mesh; (void)b; return sp; }
 const float *vu1_batch_verts(int mesh, int b, int *n, int *quad, int *tex) { (void)mesh; (void)b; *n = *quad = *tex = 0; return 0; }
 int vu1_room(int qw) { (void)qw; return vprof(); }
 void vu1_draw_batch(int mesh, int b) { (void)mesh; (void)b; }
