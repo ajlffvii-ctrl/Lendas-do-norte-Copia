@@ -178,7 +178,7 @@ static float ground_height(float x, float z)
     int i = (int)floorf(gx), j = (int)floorf(gz);
     fx = gx - (float)i; fz = gz - (float)j;
     if (fx >= fz)
-        return grid_h(i,j) + (grid_h(i + 1,j) - grid_h(i,j)) * fx + (grid_h(i + 1,j + 1) - grid_h(i,j)) * fz;
+        return grid_h(i,j) + (grid_h(i + 1,j) - grid_h(i,j)) * fx + (grid_h(i + 1,j + 1) - grid_h(i + 1,j)) * fz;
     return grid_h(i,j) + (grid_h(i,j + 1) - grid_h(i,j)) * fz + (grid_h(i + 1,j + 1) - grid_h(i,j + 1)) * fx;
 }
 V3 world_normal(float x, float z)

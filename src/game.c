@@ -4815,9 +4815,10 @@ static void animate(float dt)
             if (e->sa.legs_w < 0.01f) e->sa.legs_w = 0.0f;
             else skin_update(&en_legs[i], em, dt);
         }
-        {   /* calmo e longe (>28 m): meia taxa com dt dobrado (a pose repete um quadro, na neblina nao se ve);
-               lutando, fugindo, apanhando, morrendo ou perto: todo quadro, como antes */
-            int longe = e->alive && ed2 > 28.0f * 28.0f && !e->aggro && !e->atk && e->move <= 0.5f &&
+        {   /* calmo e alem do alcance de desenho (>52 m): meia taxa com dt dobrado;
+               quem esta na tela anima todo quadro (a 28-52 m a pose repetida a
+               15 Hz se via na neblina -- animal "meio travado") */
+            int longe = e->alive && ed2 > 52.0f * 52.0f && !e->aggro && !e->atk && e->move <= 0.5f &&
                         e->hurt <= 0.0f && e->stun_t <= 0.0f && e->stop_t <= 0.0f && e->atk_anim <= 0.0f;
             if (!longe) skin_update(&e->sa, em, e->alive && e->stop_t > 0.0f ? dt * 0.06f : dt);
             else if (((anim_frame + (unsigned)i) & 1u) == 0) skin_update(&e->sa, em, dt * 2.0f);
@@ -5809,14 +5810,25 @@ void game_render(void)
             if (t < 0.5f || t > dist * cosf(cam.pitch) + 1.5f) continue;
             if (target.y + tanf(cam.pitch) * t > by + top + 0.25f) continue;
             px = ox - dx * t; pz = oz - dz * t;
-            if (px * px + pz * pz < r * r) {
-                float nd = (t - r * 0.8f) / cosf(cam.pitch);
-                if (nd < 0.9f) nd = 0.9f;
-                if (nd < dist) dist = nd;
+            {   /* so encurta se a ponta do braco esta dentro do cilindro, e ate a
+                   saida exata dele: o alvo anda continuo conforme a arvore passa
+                   ao lado (antes saltava de 1,85 para 0,9 num quadro so) */
+                float p2 = px * px + pz * pz, a = dist * cosf(cam.pitch);
+                if (p2 < r * r && (a - t) * (a - t) + p2 < r * r) {
+                    float nd = (t - sqrtf(r * r - p2)) / cosf(cam.pitch);
+                    if (nd < 0.9f) nd = 0.9f;
+                    if (nd < dist) dist = nd;
+                }
             }
         }
         }
-        cam_dist_now = lerpf(cam_dist_now, dist, dist < cam_dist_now ? 0.5f : 0.08f + 0.3f * cam_cai);
+        /* suavizacao por tempo (nao por quadro): entra rapido, sai devagar, igual a 30 ou 60 fps;
+           encolher tem teto de velocidade, para o tronco colado no braco nao dar salto de zoom */
+        {   float nd = lerpf(cam_dist_now, dist,
+                             1.0f - expf(-(dist < cam_dist_now ? 12.0f : 2.5f + 9.0f * cam_cai) * g_dt));
+            if (nd < cam_dist_now - 3.0f * g_dt) nd = cam_dist_now - 3.0f * g_dt;
+            cam_dist_now = nd;
+        }
         dist = cam_dist_now;
         cam.pos = v3(target.x - sinf(cam.yaw) * cosf(cam.pitch) * dist,
                      target.y + sinf(cam.pitch) * dist,
@@ -5911,6 +5923,18 @@ void game_render(void)
             }
             cam.pos = v3(x + sinf(a + v[3]) * v[1], y + v[2], z + cosf(a + v[3]) * v[1]);
             cam.yaw = a + v[3] + PI_F; cam.pitch = v[4];
+        }
+        if (getenv("CAMSTAT") && state == ST_PLAY) {
+            extern int host_frame;
+            printf("CAM %d pl %.3f %.4f %.3f cam %.3f %.4f %.3f pitch %.4f dist %.3f spd %.2f\n",
+                   host_frame, pl.x, pl.y, pl.z, cam.pos.x, cam.pos.y, cam.pos.z, cam.pitch, cam_dist_now, pl.spd);
+        }
+        if (getenv("ANIMSTAT") && state == ST_PLAY) {
+            extern int host_frame;
+            int k;
+            for (k = 0; k < n_en; k++) if ((en[k].fl & EF_AMBIENT) && en[k].alive)
+                printf("ANIM %d %d tipo %d clip %d t %.4f move %.2f d %.1f\n", host_frame, k, en[k].type,
+                       en[k].sa.clip, en[k].sa.t, en[k].move, dist2d(pl.x, pl.z, en[k].x, en[k].z));
         }
     }
 #endif
