@@ -285,6 +285,8 @@ static float forest_density(float x, float z)
     return fbm(x * 0.011f + 50.0f, z * 0.011f + 30.0f) * 0.8f + fbm(x * 0.06f + 11.0f, z * 0.06f + 7.0f) * 0.2f;
 }
 
+float world_forest_density(float x, float z) { return forest_density(x, z); }
+
 /* lugar livre para planta: longe das vilas, do cemiterio, das estradas, da agua, da neve, das encostas e das construcoes */
 static int plant_spot(float x, float z, float h, int tree)
 {

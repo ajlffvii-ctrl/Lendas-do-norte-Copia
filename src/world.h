@@ -21,6 +21,7 @@
 #define VILLAGE_Z 518.0f
 /* distancia ate a vila mais perto (musica da vila) */
 float world_village_dist(float x, float z);
+float world_forest_density(float x, float z);   /* manchas de floresta 0..1 (animais ambientes) */
 /* lugares com nome: 0 Pedrafria, 1 Freixal, 2 Ventoalto, 3 Brumafunda, 4 cemiterio de Valdrun */
 #define N_PLACES 5
 const char *world_place_name(int i);

@@ -146,8 +146,9 @@ typedef struct {
     float glint;                  /* brilho na arma um instante antes do golpe */
     float graze_t;                /* animal pacifico: tempo pastando/comendo (clipe TALK) */
 } Enemy;
-/* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto */
-enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8 };
+/* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto;
+   EF_AMBIENT: animal silvestre ambiente (vaga reutilizavel perto do heroi, ver ambient_animals) */
+enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_AMBIENT = 16 };
 enum { CEM_BURIED, CEM_UP, CEM_KILLED };
 #define RISE_T   2.9f         /* duracao dos clipes de tools/build_rise.py e o instante do impacto */
 #define SLAM_T   1.6f
@@ -195,6 +196,9 @@ static int guard_on;              /* lutando */
 static float guard_x, guard_z, guard_bite;
 static int dmg_by_guard;          /* o golpe que esta sendo aplicado veio do guarda */
 static int n_en;
+#ifdef HOST_BUILD
+static int amb_spawned, amb_despawned, amb_killed;   /* contadores do teste AMBIENTSTAT */
+#endif
 #define NCHEST 2
 static Chest chests[NCHEST];
 #define NCAMP_CHEST 3       /* um bau em cada acampamento de bandidos (fora do save) */
@@ -929,14 +933,12 @@ void game_init(void)
         add_quiet = 0;
     }
     {   /* animais do norte: perto das vilas so o cachorro (husky) e os bois
-           (vacas e o touro); os silvestres (raposa, cerva, cervo) moram na
-           mata fechada, longe das vilas (densidade de floresta alta).
-           Pacificos: fogem, pastam, caem com recompensa pequena e voltam
-           para casa depois de um tempo, com o jogador longe. */
+           (vacas e o touro), fixos e voltando para casa. Os silvestres
+           (raposa, cerva, cervo) nao tem mais ponto fixo: sao vagas
+           ambientes (ambient_animals) geradas nas matas ao redor do heroi
+           no mundo inteiro, com reposicao continua. Pacificos: fogem,
+           pastam e caem com recompensa pequena. */
         static const struct { int type; float x, z; } an[] = {
-            { EN_FOX, 480, 180 }, { EN_FOX, 350, 530 }, { EN_FOX, 650, 320 },
-            { EN_DEER, 170, 820 }, { EN_DEER, 610, 910 }, { EN_DEER, 560, 650 },
-            { EN_STAG, 730, 90 }, { EN_STAG, 60, 290 },
             { EN_HUSKY, 490, 524 }, { EN_HUSKY, 204, 204 }, { EN_HUSKY, 804, 304 }, { EN_HUSKY, 304, 804 },
             { EN_COW, 468, 536 }, { EN_COW, 286, 814 }, { EN_COW, 214, 186 }, { EN_COW, 814, 286 },
             { EN_BULL, 462, 545 },
@@ -948,6 +950,18 @@ void game_init(void)
             en[n_en - 1].lvl = 1;
             en[n_en - 1].maxhp = en[n_en - 1].hp = kinds[an[i].type].hp;
         }
+        /* vagas ambientes: 12 para no maximo 10 vivos (2 de reserva para a
+           reposicao nao esperar o corpo do cacado sumir). Nascem mortas e
+           longe; o gerenciador acorda cada uma alem da neblina. */
+        add_quiet = 1;
+        for (i = 0; i < 12; i++) {
+            add_enemy(EN_DEER, WORLD_MIN + 40.0f, WORLD_MIN + 40.0f, 0);
+            en[n_en - 1].fl = EF_AMBIENT;
+            en[n_en - 1].alive = 0;
+            en[n_en - 1].dead_t = 999.0f;
+            en[n_en - 1].lvl = 1;
+        }
+        add_quiet = 0;
     }
 
 
@@ -1465,6 +1479,9 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
     if (e->hp > 0.0f) return;
 
     e->alive = 0;
+#ifdef HOST_BUILD
+    if (e->fl & EF_AMBIENT) amb_killed++;
+#endif
     e->slam = 0.0f;
     enemy_drop(e);
     e->stun_t = e->open_t = e->stop_t = 0.0f; e->poise = 0.0f;   /* sem hitstop no corpo: o caminho de morto nao decrementa stop_t e a queda ficava a 6% */
@@ -3008,6 +3025,7 @@ static void update_enemies(float dt)
             body_slide(&e->x, &e->z, &e->vx, &e->vz, 0.4f, dt);
             e->y = world_height(e->x, e->z);
         }
+        if (!e->alive && (e->fl & EF_AMBIENT)) { e->dead_t += dt; continue; }   /* volta pelo ambient_animals(), em outro lugar */
         if (!e->alive && (e->fl & EF_NIGHT)) { e->dead_t += dt; continue; }   /* volta pelo night_draugr() */
         if (!e->alive && (e->fl & EF_CEM)) { e->dead_t += dt; continue; }     /* cemetery_update() */
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
@@ -3293,6 +3311,164 @@ static void night_draugr(float dt)
         spawn_t = 6.0f + ernd() * 5.0f;
         return;
     }
+}
+
+/* Animais ambientes: a mata do mundo inteiro tem bicho, mas so perto do heroi.
+   12 vagas reutilizaveis, no maximo 10 vivos num anel de 60 a 118 m (alem da
+   neblina de ~48 m): nascem conforme ele anda, somem a mais de 135 m atras e
+   a reposicao e continua -- cacou todos, outros nascem alem da neblina.
+   Especie pelo ambiente: cerva/cervo na mata fechada, raposa na borda.
+   Nenhum a menos de 90 m de vila (perto de vila so husky e bois fixos) e a
+   densidade cai perto das vilas. Nada do mapa inteiro e simulado: longe de
+   70 m nem IA nem animacao rodam (update_enemies/animate), e as malhas das
+   especies entram e saem da VU1 pelo beasts_stream de sempre. */
+#define AMB_MAX_ALIVE 10
+static float amb_t;
+static int amb_target;
+#ifdef HOST_BUILD
+static double amb_cost_ms, amb_worst_ms;
+static int amb_calls;
+#endif
+
+static int amb_try_spawn(void)
+{
+    Enemy *slot = 0;
+    int i, k, nfox = 0, ndeer = 0, nstag = 0;
+    for (i = 0; i < n_en; i++) {
+        Enemy *e = &en[i];
+        if (!(e->fl & EF_AMBIENT)) continue;
+        if (e->alive) {
+            if (e->type == EN_FOX) nfox++;
+            else if (e->type == EN_DEER) ndeer++;
+            else if (e->type == EN_STAG) nstag++;
+        } else if (e->dead_t > CORPSE_T && !slot) slot = e;   /* corpo cacado ainda no chao nao e reutilizado */
+    }
+    if (!slot) return 0;
+    for (k = 0; k < 28; k++) {
+        float a = ernd() < 0.65f ? cam_yaw + (ernd() - 0.5f) * 2.6f : ernd() * 6.2831853f;
+        float r = 60.0f + 58.0f * sqrtf(ernd());
+        float x = pl.x + sinf(a) * r, z = pl.z + cosf(a) * r;
+        float f, h, roll;
+        int type, ok = 1;
+        if (x < WORLD_MIN + 80.0f || z < WORLD_MIN + 80.0f || x > WORLD_MAX - 80.0f || z > WORLD_MAX - 80.0f) continue;
+        if (world_village_dist(x, z) < 90.0f) continue;
+        if (dist2d(x, z, CEM_X, CEM_Z) < 45.0f) continue;
+        f = world_forest_density(x, z);
+        if (f < 0.34f) continue;                       /* campo aberto nao tem bicho */
+        h = world_height(x, z);
+        if (h < W_WATER + 0.6f || h > 12.5f || world_normal(x, z).y < 0.78f) continue;
+        if (road_dist(x, z) < 4.0f) continue;
+        { float cx = x, cz = z; if (world_collide(&cx, &cz, 0.6f)) continue; }
+        for (i = 0; i < n_en && ok; i++) {
+            float dx = x - en[i].x, dz = z - en[i].z, d2 = dx * dx + dz * dz;
+            if (en[i].alive && d2 < ((en[i].fl & EF_AMBIENT) ? 49.0f : 16.0f)) ok = 0;
+            else if (!en[i].alive && en[i].dead_t <= CORPSE_T && d2 < 16.0f) ok = 0;
+        }
+        if (!ok) continue;
+        roll = ernd();
+        if (f >= 0.58f) type = roll < 0.62f ? EN_DEER : EN_STAG;          /* mata fechada */
+        else if (f >= 0.48f) type = roll < 0.50f ? EN_DEER : roll < 0.75f ? EN_STAG : EN_FOX;
+        else type = roll < 0.85f ? EN_FOX : EN_DEER;                      /* borda da mata */
+        if (type == EN_FOX && nfox >= 3) { if (f < 0.48f) continue; type = EN_DEER; }
+        if (type == EN_STAG && nstag >= 3) type = EN_DEER;
+        slot->type = type;
+        slot->boss = 0; slot->qtag = 0; slot->look = 0; slot->cem = 0; slot->grave = 0;
+        slot->x = slot->homex = slot->wx = x;
+        slot->z = slot->homez = slot->wz = z;
+        slot->y = h;
+        slot->yaw = ernd() * 6.2831853f;
+        slot->lvl = 1;
+        slot->maxhp = kinds[type].hp;
+        slot->wander_t = ernd() * 3.0f;
+        slot->graze_t = ernd() < 0.5f ? 2.0f + ernd() * 3.0f : 0.0f;
+        enemy_fresh(slot);
+        skin_init(&slot->sa, CLIP_IDLE);
+        slot->sa.t = ernd() * 2.0f;
+#ifdef HOST_BUILD
+        amb_spawned++;
+#endif
+        return 1;
+    }
+    return 0;
+}
+
+static void ambient_animals(float dt)
+{
+    int i, alive = 0;
+#ifdef HOST_BUILD
+    double t0 = (double)clock() / CLOCKS_PER_SEC;
+    {   /* teste de reposicao: AMBIENTKILL=<quadro> abate todos os ambientes vivos de uma vez */
+        extern int host_frame;
+        if (getenv("AMBIENTKILL") && host_frame == atoi(getenv("AMBIENTKILL")))
+            for (i = 0; i < n_en; i++)
+                if ((en[i].fl & EF_AMBIENT) && en[i].alive) enemy_damage(&en[i], 9999.0f, 0.0f, 0.0f);
+    }
+#endif
+    for (i = 0; i < n_en; i++) {
+        Enemy *e = &en[i];
+        float d;
+        if (!(e->fl & EF_AMBIENT) || !e->alive) continue;
+        d = dist2d(pl.x, pl.z, e->x, e->z);
+        if (d > 135.0f || (d > 55.0f && world_village_dist(e->x, e->z) < 55.0f)) {
+            /* ficou para tras (alem da neblina) ou fugiu para perto de vila: a vaga volta para o anel */
+            e->alive = 0; e->dead_t = 999.0f; e->aggro = 0; e->alert = 0.0f; e->move = 0.0f;
+            if (lock_t == i) lock_t = -1;
+#ifdef HOST_BUILD
+            amb_despawned++;
+#endif
+            continue;
+        }
+        alive++;
+        /* calmo e longe: a "casa" acompanha o bicho, para ele nao tentar voltar
+           ao ponto de nascimento atravessando o caminho do heroi */
+        if (e->alert <= 0.0f && d > 35.0f && world_village_dist(e->x, e->z) >= 75.0f) {
+            e->homex = e->x; e->homez = e->z;
+        }
+    }
+    amb_t -= dt;
+    if (amb_t <= 0.0f) {
+        float avg = world_forest_density(pl.x, pl.z), vf;
+        int k, spawned = 0;
+        amb_t = 0.35f;
+        for (k = 0; k < 8; k++) {
+            float a = (float)k * 0.7853982f;
+            avg += world_forest_density(pl.x + sinf(a) * 80.0f, pl.z + cosf(a) * 80.0f);
+        }
+        avg /= 9.0f;
+        vf = smooth(55.0f, 130.0f, world_village_dist(pl.x, pl.z));
+        amb_target = (int)((6.0f + 4.0f * smooth(0.38f, 0.66f, avg)) * vf + 0.5f);   /* 6 na borda/campo com mata no anel, 10 na mata fechada */
+        if (amb_target > AMB_MAX_ALIVE) amb_target = AMB_MAX_ALIVE;
+        while (alive < amb_target && spawned < 2 && amb_try_spawn()) { alive++; spawned++; }
+    }
+#ifdef HOST_BUILD
+    {
+        double ms = ((double)clock() / CLOCKS_PER_SEC - t0) * 1000.0;
+        static float stat_t;
+        amb_cost_ms += ms; amb_calls++;
+        if (ms > amb_worst_ms) amb_worst_ms = ms;
+        stat_t -= dt;
+        if (getenv("AMBIENTSTAT") && stat_t <= 0.0f) {
+            int nf = 0, nd = 0, ns = 0;
+            float mind = 1e9f, maxd = 0.0f, minvil = 1e9f;
+            stat_t = 5.0f;
+            for (i = 0; i < n_en; i++) {
+                Enemy *e = &en[i];
+                float d, dv;
+                if (!(e->fl & EF_AMBIENT) || !e->alive) continue;
+                if (e->type == EN_FOX) nf++; else if (e->type == EN_DEER) nd++; else if (e->type == EN_STAG) ns++;
+                d = dist2d(pl.x, pl.z, e->x, e->z); dv = world_village_dist(e->x, e->z);
+                if (d < mind) mind = d;
+                if (d > maxd) maxd = d;
+                if (dv < minvil) minvil = dv;
+            }
+            printf("AMBIENT pos=(%.0f,%.0f) vivos=%d (raposa %d cerva %d cervo %d) alvo=%d nascidos=%d sumidos=%d cacados=%d "
+                   "dist %.0f..%.0f vila_min %.0f custo %.4f ms/q pior %.3f ms\n",
+                   pl.x, pl.z, alive, nf, nd, ns, amb_target, amb_spawned, amb_despawned, amb_killed,
+                   alive ? mind : 0.0f, maxd, alive ? minvil : 0.0f,
+                   amb_calls ? amb_cost_ms / amb_calls : 0.0, amb_worst_ms);
+        }
+    }
+#endif
 }
 
 static void update_projectiles(float dt)
@@ -4894,6 +5070,7 @@ void game_update(const Input *in, float dt)
         npc_yaw = turn_to(npc_yaw, atan2f(pl.x - npc_x, pl.z - npc_z), 3.0f * dt);
 
     plat_where_game = "INIMIGOS";
+    ambient_animals(dt);
     update_enemies(dt);
     night_draugr(dt);
     cemetery_update(dt);
