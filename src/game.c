@@ -3197,7 +3197,9 @@ static void update_enemies(float dt)
                 if (d > 0.6f && e->graze_t <= 0.0f) {
                     float s = kinds[e->type].wander;
                     e->yaw = turn_to(e->yaw, atan2f(dx, dz), 3.0f * dt);
-                    move_body(&e->x, &e->z, dx / d * s * dt, dz / d * s * dt, kinds[e->type].body);
+                    /* anda para onde o corpo aponta (antes ia reto ao alvo
+                       virando: patinava de lado no comeco do passeio) */
+                    move_body(&e->x, &e->z, sinf(e->yaw) * s * dt, cosf(e->yaw) * s * dt, kinds[e->type].body);
                     e->move = 0.4f;
                 }
             }
@@ -3217,7 +3219,7 @@ static void update_enemies(float dt)
             if (d > 0.6f) {
                 float s = kinds[e->type].wander;
                 e->yaw = turn_to(e->yaw, atan2f(dx, dz), 3.0f * dt);
-                move_body(&e->x, &e->z, dx / d * s * dt, dz / d * s * dt, 0.5f);
+                move_body(&e->x, &e->z, sinf(e->yaw) * s * dt, cosf(e->yaw) * s * dt, 0.5f);
                 e->move = 0.4f;
             }
         }
@@ -4273,10 +4275,12 @@ static void villagers_update(float dt)
             }
         }
         }
-        /* parado e longe (>26 m, na neblina): animacao a meia taxa com dt dobrado, sem salto de fase;
-           andando, acenando, conversando ou perto, sempre todo quadro */
+        /* parado e alem do desenho (>50 m): animacao a meia taxa com dt dobrado.
+           Antes o limiar era 26 m, mas o morador e desenhado ate 50 m: entre
+           26-50 m ele animava a 15 Hz visivel na neblina (mesmo defeito dos
+           animais). skin_update so avanca o tempo; a pose sai no desenho */
         if (dp < 70.0f) {
-            int longe = dp > 26.0f && v->arrived && !talking && v->greet_t <= 0.0f && !v->guard;
+            int longe = dp > 50.0f && v->arrived && !talking && v->greet_t <= 0.0f && !v->guard;
             if (!longe) skin_update(&v->sa, m, dt);
             else if (((anim_frame + (unsigned)i) & 1u) == 0) skin_update(&v->sa, m, dt * 2.0f);
         }

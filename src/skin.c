@@ -332,17 +332,52 @@ static void qpose(const SkinModel *m, const SkinAnim *a, float (*o)[12], int lg)
     for (b = 38; b <= 54; b += 4) memcpy(o[b], o[34], sizeof ident);
 }
 
+static void mat_quat(const float *M, float q[4])
+{
+    float t = M[0] + M[5] + M[10], s;
+    if (t > 0.0f) {
+        s = sqrtf(t + 1.0f) * 2.0f;
+        q[0] = 0.25f * s; q[1] = (M[9] - M[6]) / s; q[2] = (M[2] - M[8]) / s; q[3] = (M[4] - M[1]) / s;
+    } else if (M[0] > M[5] && M[0] > M[10]) {
+        s = sqrtf(1.0f + M[0] - M[5] - M[10] + 1e-6f) * 2.0f;
+        q[0] = (M[9] - M[6]) / s; q[1] = 0.25f * s; q[2] = (M[1] + M[4]) / s; q[3] = (M[2] + M[8]) / s;
+    } else if (M[5] > M[10]) {
+        s = sqrtf(1.0f + M[5] - M[0] - M[10] + 1e-6f) * 2.0f;
+        q[0] = (M[2] - M[8]) / s; q[1] = (M[1] + M[4]) / s; q[2] = 0.25f * s; q[3] = (M[6] + M[9]) / s;
+    } else {
+        s = sqrtf(1.0f + M[10] - M[0] - M[5] + 1e-6f) * 2.0f;
+        q[0] = (M[4] - M[1]) / s; q[1] = (M[2] + M[8]) / s; q[2] = (M[6] + M[9]) / s; q[3] = 0.25f * s;
+    }
+}
+
+/* mistura duas matrizes rigidas por quaternio (giro) + deslocamento linear.
+   Interpolar a matriz elemento a elemento encolhia o osso no meio do
+   segmento (ate 44% no galope assado a 10 fps): a perna murchava e
+   voltava a cada quadro-chave, o animal "travado" que o Antonio viu */
+static void mix_rigid(float *o, const float *A, const float *B, float w)
+{
+    float a[4], b[4];
+    int i;
+    mat_quat(A, a);
+    mat_quat(B, b);
+    quat_mix(a, b, w);
+    quat_mat(a, o);
+    for (i = 0; i < 3; i++) o[i * 4 + 3] = A[i * 4 + 3] + (B[i * 4 + 3] - A[i * 4 + 3]) * w;
+}
+
 /* bichos: o clipe no instante t, misturado em bm com peso w (w = 1 substitui) */
 static void sample(const SkinModel *m, int clip, float t, float w)
 {
     const SkinClip *c = &m->clips[clip];
-    int f0, f1, b, i;
-    float k = frame_at(c, t, &f0, &f1), M[12];
+    int f0, f1, b;
+    float k = frame_at(c, t, &f0, &f1), MA[12], MB[12], M[12];
     const short *A = c->mats + f0 * m->nbones * 12, *B = c->mats + f1 * m->nbones * 12;
     for (b = 0; b < m->nbones; b++, A += 12, B += 12) {
-        if (w >= 1.0f) { lerp_mat(A, B, k, bm[b]); continue; }
-        lerp_mat(A, B, k, M);
-        for (i = 0; i < 12; i++) bm[b][i] += (M[i] - bm[b][i]) * w;
+        lerp_mat(A, A, 0.0f, MA);
+        lerp_mat(B, B, 0.0f, MB);
+        mix_rigid(M, MA, MB, k);
+        if (w >= 1.0f) memcpy(bm[b], M, sizeof M);
+        else mix_rigid(bm[b], bm[b], M, w);
     }
 }
 
@@ -385,24 +420,6 @@ void skin_clip_bone(const SkinModel *m, int clip, float t, int bone, float out[1
         qbone(m, &Q, path[n], tmp);
     }
     memcpy(out, tmp[bone], 12 * sizeof(float));
-}
-
-static void mat_quat(const float *M, float q[4])
-{
-    float t = M[0] + M[5] + M[10], s;
-    if (t > 0.0f) {
-        s = sqrtf(t + 1.0f) * 2.0f;
-        q[0] = 0.25f * s; q[1] = (M[9] - M[6]) / s; q[2] = (M[2] - M[8]) / s; q[3] = (M[4] - M[1]) / s;
-    } else if (M[0] > M[5] && M[0] > M[10]) {
-        s = sqrtf(1.0f + M[0] - M[5] - M[10] + 1e-6f) * 2.0f;
-        q[0] = (M[9] - M[6]) / s; q[1] = 0.25f * s; q[2] = (M[1] + M[4]) / s; q[3] = (M[2] + M[8]) / s;
-    } else if (M[5] > M[10]) {
-        s = sqrtf(1.0f + M[5] - M[0] - M[10] + 1e-6f) * 2.0f;
-        q[0] = (M[2] - M[8]) / s; q[1] = (M[1] + M[4]) / s; q[2] = 0.25f * s; q[3] = (M[6] + M[9]) / s;
-    } else {
-        s = sqrtf(1.0f + M[10] - M[0] - M[5] + 1e-6f) * 2.0f;
-        q[0] = (M[4] - M[1]) / s; q[1] = (M[2] + M[8]) / s; q[2] = (M[6] + M[9]) / s; q[3] = 0.25f * s;
-    }
 }
 
 /* ossos de junta: metade do giro entre os dois ossos da dobra, presos no centro dela. O pano do cotovelo e do joelho

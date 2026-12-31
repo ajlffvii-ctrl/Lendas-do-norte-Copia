@@ -16,7 +16,8 @@ import numpy as np
 import gltf
 
 SCALE = 0.38            # unidades do modelo -> metros do jogo
-FPS = 15.0              # mesmo ritmo dos clipes dos personagens
+FPS = {"Walk": 24.0, "Gallop": 24.0}   # andar/galope no ritmo das chaves originais
+FPS_PADRAO = 15.0       # parado/comer: mesmo ritmo dos clipes dos personagens
 F_FLAT, F_EMIS = 1, 4
 
 # cores por material (o original e um cinza-esverdeado bem escuro; aqui a
@@ -198,7 +199,7 @@ def main():
         clip, loop = CLIPS.get(slot, CLIPS["IDLE"])
         if clip not in baked:
             dur = wolf.anims[clip][0]
-            n = max(2, int(round(dur * FPS)))
+            n = max(2, int(round(dur * FPS.get(clip, FPS_PADRAO))))
             times = [i * dur / n for i in range(n)] if loop else \
                     [i * dur / (n - 1) for i in range(n)]
             mats = []

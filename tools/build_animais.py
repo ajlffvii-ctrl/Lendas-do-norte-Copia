@@ -8,9 +8,11 @@ Uso: python3 build_animais.py <pasta_com_glb> [dir_src]
 Espera fox.glb deer.glb stag.glb husky.glb cow.glb bull.glb na pasta.
 (Cavalos e burros sairam do jogo a pedido do Antonio, 2026-12-30.)
 
-Os clipes sao assados a 10 fps e so os usados pelo jogo (parado,
-andar, galopar, comer/pastar, levar golpe, morrer e o ataque, que
-so o touro usa) para nao inchar o ELF; a malha nao perde nada.
+Os clipes sao assados seletivamente: andar/galope a 24 fps (ritmo
+das chaves originais do pacote; a 10 fps o galope tinha 5 quadros e
+animava travado), o resto a
+10 fps, so os usados pelo jogo, para nao inchar o ELF; a malha
+nao perde nada.
 """
 import os
 import sys
@@ -19,7 +21,8 @@ import numpy as np
 
 import gltf
 
-FPS = 10.0
+FPS = {"Walk": 24.0, "Gallop": 24.0}
+FPS_PADRAO = 10.0
 F_FLAT = 1
 
 # nome no jogo, arquivo, escala (unidades do modelo -> metros).
@@ -214,12 +217,22 @@ def build_one(name, path, scale):
             dur = an.anims[clip][0]
             if clip == "Eating":
                 dur = min(dur, 3.0)   # comer/pastar: 3 s em loop bastam (o clipe tem 6-12 s)
-            n = max(2, int(round(dur * FPS)))
+            n = max(2, int(round(dur * FPS.get(clip, FPS_PADRAO))))
             times = [i * dur / n for i in range(n)] if loop else \
                     [i * dur / (n - 1) for i in range(n)]
+            frames = [an.skin_mats(clip, tm)[used][:, :3, :4] for tm in times]
+            if clip == "Eating" and dur < an.anims[clip][0]:
+                # clipe cortado em 3 s: sem isto o loop saltava da pose dos
+                # 3 s direto para a inicial (cabeca teleportando a cada
+                # volta). Ultimos 0,6 s misturam de volta a pose inicial
+                for i, tm in enumerate(times):
+                    w = (tm - (dur - 0.6)) / 0.6
+                    if w > 0.0:
+                        w = w * w * (3.0 - 2.0 * w)
+                        frames[i] = frames[i] * (1.0 - w) + frames[0] * w
             mats = []
-            for tm in times:
-                mats.extend(an.skin_mats(clip, tm)[used][:, :3, :4].ravel())
+            for fr in frames:
+                mats.extend(fr.ravel())
             q = [int(round(np.clip(x * (8192.0 if i % 4 == 3 else 32767.0), -32767, 32767)))
                  for i, x in enumerate(mats)]
             nm = "%s_anim_%s" % (name, clip.lower())
