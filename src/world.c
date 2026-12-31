@@ -45,6 +45,10 @@ static unsigned char hgt_enc(float h)
     hh = 192.0f + powf((h - 10.0f) / 50.0f, 1.0f / 1.5f) * 63.0f + 0.5f;
     return (unsigned char)(hh > 255 ? 255 : hh);
 }
+/* alturas das faixas de terra das estradas e dos acampamentos por cima do terreno */
+#define LIFT_BED  0.030f
+#define LIFT_EDGE 0.036f
+#define LIFT_RUT  0.042f
 
 Obj w_objs[MAX_OBJS];
 int w_nobjs;
@@ -62,6 +66,15 @@ static int prop_mesh(const PropLod *t);
 static float qsite[3][2];          /* lugares das missoes das vilas (escolhidos na carga) */
 #define N_CAMPS 3
 static float camps[N_CAMPS][2];    /* acampamentos de bandidos */
+static float camp_h[N_CAMPS];      /* altura do centro de cada clareira (raw_height) */
+static int camps_flat;             /* acampamentos escolhidos: raw_height aplana em volta deles */
+static float camp_dist(float x, float z)
+{
+    float best = 1e9f;
+    int k;
+    for (k = 0; k < N_CAMPS; k++) { float d = dist2d(x, z, camps[k][0], camps[k][1]); if (d < best) best = d; }
+    return best;
+}
 
 /* ---------- ruido ---------- */
 
@@ -143,6 +156,13 @@ static int flat_ground(float x, float z)
 static float raw_height(float x, float z)
 {
     float h = base_height(x, z), y, w;
+    if (camps_flat) {   /* clareira dos acampamentos: chao plano em volta do fogo */
+        int k;
+        for (k = 0; k < N_CAMPS; k++) {
+            float d = dist2d(x, z, camps[k][0], camps[k][1]);
+            if (d < 11.5f) h = lerpf(h, camp_h[k], smooth(11.5f, 5.7f, d));
+        }
+    }
     if (flat_ground(x, z)) return h;
     w = road_bed(x, z, &y);
     return w > 0.0f ? lerpf(h, y, w) : h;
@@ -165,6 +185,8 @@ static float mound_h(float x, float z)
     return 0.0f;
 }
 
+static Col ground_look(float x, float z, float h, V3 n, int *tex);
+static float sun_light(V3 n);
 static float ground_height(float x, float z);
 float world_height(float x, float z)
 {
@@ -211,6 +233,8 @@ static const PropInfo prop_info[PM_COUNT] = {
     [PM_CEM_WALL2]  = { 1.52f, 0.28f, 0.0f, 0.0f, 14.0f },  [PM_CEM_PILLAR] = { 0.42f, 0.00f, 0.0f, 0.0f, 15.0f },
     [PM_CEM_GATE]   = { 0.00f, 0.00f, 0.0f, 0.0f, 18.0f },  [PM_DEADTREE] = { 0.32f, 0.00f, 0.0f, 0.0f, 14.0f },
     [PM_CANDLES]    = { 0.30f, 0.00f, 0.0f, 0.0f, 10.0f },
+    [PM_FIRE_CABANA] = { 0.66f, 0.00f, 0.0f, 0.0f, 16.0f }, [PM_FIRE_ESTRELA] = { 0.74f, 0.00f, 0.0f, 0.0f, 16.0f },
+    [PM_FIRE_PANELA] = { 0.92f, 0.00f, 0.0f, 0.0f, 17.0f },
 };
 
 static int nature(int type) { return type == OB_PINE || type == OB_ROCK || type == OB_STUMP || type == OB_BUSH; }
@@ -240,12 +264,19 @@ static Obj *add_prop(int model, float x, float z, float yaw, float s)
 /* so barra a passagem (peca de um modelo maior) */
 static void add_block(float x, float z, float r) { new_obj(OB_BLOCK, x, z, 0.0f, 1.0f, 0, r); }
 
-/* pedra, toco (natureza) ou fogueira */
+/* pedra ou toco (natureza) */
 static Obj *add_obj(int type, float x, float z, float yaw, float s)
 {
     return new_obj(type, x, z, yaw, s, type == OB_STUMP ? TM_STUMP1 : type == OB_ROCK ? TM_ROCK1 : TM_BUSH1,
-                   type == OB_ROCK ? 0.75f * s : type == OB_STUMP ? 0.45f : type == OB_FIRE ? 0.7f : 0.0f);
+                   type == OB_ROCK ? 0.75f * s : type == OB_STUMP ? 0.45f : 0.0f);
 }
+
+/* fogueira de acampamento (PM_FIRE_*), acesa so a noite; model < 0: o fogo da forja, sempre aceso (as brasas sao do modelo dela) */
+static Obj *add_fire(int model, float x, float z, float yaw)
+{
+    return new_obj(OB_FIRE, x, z, yaw, model < 0 ? 0.45f : 1.0f, model < 0 ? 0 : model, model < 0 ? 0.0f : prop_info[model].hx);
+}
+#define IS_CAMPFIRE(o) ((o)->type == OB_FIRE && (o)->s > 0.99f)
 
 /* ponto local de um objeto (x lado, z frente) no mundo */
 static V3 obj_point(const Obj *o, float lx, float ly, float lz)
@@ -510,6 +541,8 @@ static void pick_camps(void)
         }
         camps[k][0] = cx; camps[k][1] = cz;
     }
+    for (k = 0; k < N_CAMPS; k++) camp_h[k] = base_height(camps[k][0], camps[k][1]);
+    camps_flat = 1;
 }
 
 /* matilhas extras: manchas de mata mais fechada, longe das vilas, acampamentos e do cemiterio */
@@ -724,6 +757,12 @@ static void entrance(int r, float s, float dir, int par)
         }
 }
 
+/* clareira do acampamento: o chao plano em volta do fogo e procedural (raw_height,
+   com camps_flat) e o capim some na celula (grid_cell_tex); a terra pisada e o
+   chunk_camp. Aqui so marca que os acampamentos ja foram escolhidos. */
+#define CAMP_R  2.75f
+static void camp_clearing(float cx, float cz) { (void)cx; (void)cz; }
+
 /* vilas novas: locais das missoes (pequeno cemiterio, toca com pedras), acampamentos, placas e entradas das estradas */
 static void villages_extra(void)
 {
@@ -744,7 +783,12 @@ static void villages_extra(void)
 #endif
     for (k = 0; k < N_CAMPS; k++) {
         float cx = camps[k][0], cz = camps[k][1], yw = (float)k * 1.7f;
-        add_obj(OB_FIRE, cx, cz, 0.0f, 1.0f);
+        int fogo = PM_FIRE_CABANA + k % 3;
+#ifdef HOST_BUILD
+        if (getenv("FOGUEIRA")) fogo = PM_FIRE_CABANA + atoi(getenv("FOGUEIRA"));
+#endif
+        camp_clearing(cx, cz);
+        add_fire(fogo, cx, cz, (float)k * 1.3f + 0.4f)->y += LIFT_BED;
         add_prop(PM_CRATE, cx + sinf(yw + 2.0f) * 4.0f, cz + cosf(yw + 2.0f) * 4.0f, yw, 1.0f);
         add_prop(PM_CRATE, cx + sinf(yw + 2.3f) * 4.6f, cz + cosf(yw + 2.3f) * 4.6f, yw + 0.6f, 0.8f);
         add_prop(PM_BARREL, cx + sinf(yw - 2.0f) * 4.2f, cz + cosf(yw - 2.0f) * 4.2f, 0.0f, 1.0f);
@@ -826,6 +870,7 @@ static Col ground_look(float x, float z, float h, V3 n, int *tex)
     if (rd < 5.0f) c = colmix(c, col(120, 108, 70), 0.5f * smooth(5.0f, 2.4f, rd));
     rd = world_village_dist(x, z);
     if (rd < 14.0f) c = colmix(c, col(120, 106, 70), 0.55f * smooth(14.0f, 9.0f, rd));
+    { int k; for (k = 0; k < N_CAMPS; k++) if ((rd = dist2d(x, z, camps[k][0], camps[k][1])) < 8.0f) c = colmix(c, col(116, 102, 66), 0.6f * smooth(8.0f, 2.8f, rd)); }
     rd = dist2d(x, z, CEM_X, CEM_Z);
     if (rd < 24.0f) c = colmix(c, colmix(col(74, 78, 50), col(92, 84, 60), nz), 0.8f * smooth(24.0f, 15.0f, rd));
     *tex = tx;
@@ -1069,10 +1114,12 @@ static int grid_cell_tex(int i, int j)
             float cz = ((float)(cj * CHUNK) + CHUNK * 0.5f) * W_CELL;
             liso_ci = ci; liso_cj = cj;
             liso_ok = road_dist(cx, cz) < 2.7f + 10.5f || world_village_dist(cx, cz) < 9.5f + 10.5f ||
+                      (camps_flat && camp_dist(cx, cz) < CAMP_R + 0.35f + 10.5f) ||
                       (cx > CEM_X - 35.0f && cx < CEM_X + 35.0f && cz > CEM_Z - 35.0f && cz < CEM_Z + 35.0f);
         }
         if (!liso_ok) return best;
         if (road_dist(x, z) < 2.7f || world_village_dist(x, z) < 9.5f) return VT_LISO;
+        if (camps_flat && camp_dist(x, z) < CAMP_R + 0.35f) return VT_LISO;
         if (x > CEM_X - 24.0f && x < CEM_X + 24.0f && z > CEM_Z - 24.0f && z < CEM_Z + 24.0f)
             for (q = 0; q < n_nog; q++)
                 if (nog_c[q][0] == i && nog_c[q][1] == j) return VT_LISO;
@@ -1653,9 +1700,6 @@ static int cut(const CV *p, int n, int f, float lim, float sg, CV *o)
 #define EDGE_KU  (TXU(53.0f) / (EDGE_D1 - EDGE_D0))
 #define EDGE_REP 0.375f      /* repeticoes da folha por metro de beira */
 #define RUT_REP  0.45f
-#define LIFT_BED  0.030f
-#define LIFT_EDGE 0.036f
-#define LIFT_RUT  0.042f
 static const struct { float d0, d1, u0, u1, voff; } ruts[2] = {
     { 0.44f, 1.12f, TXU(57.5f), TXU(90.5f), 0.21f },
     { -1.12f, -0.44f, TXU(90.5f), TXU(57.5f), 0.70f },
@@ -2294,6 +2338,37 @@ static void chunk_plaza(int ci, int cj, int detail, GEmit emit)
     }
 }
 
+/* terra pisada em volta das fogueiras dos acampamentos: escura de fuligem perto do fogo, com a beira de capim das estradas por fora */
+#define CAMP_N 16
+static void chunk_camp(int ci, int cj, int detail, GEmit emit)
+{
+    static const float raio[4] = { 0.30f, 0.92f, 1.62f, 2.75f }, tom[4] = { 0.40f, 0.62f, 1.0f, 1.0f };
+    float x0 = (float)(ci * CHUNK) * W_CELL, z0 = (float)(cj * CHUNK) * W_CELL, x1 = x0 + CHUNK * W_CELL, z1 = z0 + CHUNK * W_CELL;
+    int c, k, r, o;
+    for (c = 0; c < N_CAMPS && detail; c++) {
+        float cx = camps[c][0], cz = camps[c][1], y = ground_height(cx, cz), l;
+        if (cx + 3.2f < x0 || cx - 3.2f > x1 || cz + 3.2f < z0 || cz - 3.2f > z1) continue;
+        l = vert_light((int)(cx / W_CELL + 0.5f), (int)(cz / W_CELL + 0.5f));
+        for (k = 0; k < CAMP_N; k++)
+            for (r = 0; r < 3; r++) {
+                static const unsigned char q[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };       /* anel de dentro ou de fora, angulo */
+                float am = ((float)k + 0.5f) * 6.2831853f / CAMP_N, mx = cx + sinf(am) * raio[r], mz = cz + cosf(am) * raio[r];
+                GVert f[4];
+                if (mx < x0 || mx >= x1 || mz < z0 || mz >= z1) continue;                 /* cada face fica num pedaco so */
+                for (o = 0; o < 4; o++) {
+                    int e = r + q[o][0], a = (k + q[o][1]) % CAMP_N;
+                    float an = (float)a * 6.2831853f / CAMP_N, n = hash2(a * 13 + c, 71 + e), rr = raio[e] * (0.90f + 0.20f * n) + (e != 2 ? 0.0f : r == 1 ? 0.22f : -0.10f);      /* o leito entra debaixo da beira, que comeca recortada */
+                    float t = tom[e] * (0.88f + 0.2f * hash2(a * 7 + c, 5 + e)) * l;
+                    f[o].x = cx + sinf(an) * rr; f[o].z = cz + cosf(an) * rr; f[o].y = y + (r == 2 ? LIFT_EDGE : LIFT_BED);
+                    f[o].r = ROAD_BASE.r * t; f[o].g = ROAD_BASE.g * t; f[o].b = ROAD_BASE.b * t; f[o].nl = 0.0f;
+                    if (r < 2) { f[o].u = f[o].x * T_UV * 1.6f; f[o].v = f[o].z * T_UV * 1.6f; }
+                    else { f[o].u = q[o][0] ? EDGE_U0 + TXU(53.0f) : EDGE_U0; f[o].v = (float)(k + q[o][1]) * 5.0f / CAMP_N; }
+                }
+                emit(f, 4, r < 2 ? TX_DIRT : TX_ESTRADA);
+            }
+    }
+}
+
 /* as celulas do proprio terreno */
 static void chunk_cells(int ci, int cj, GEmit emit)
 {
@@ -2380,7 +2455,7 @@ static int build_chunk(int i, int j)
     if (!vu1_ready()) return -1;
     if (pre_ci != i || pre_cj != j) {
         pre_n = 0;
-        chunk_cells(i, j, emit_count); chunk_roads(i, j, 1, emit_count); chunk_plaza(i, j, 1, emit_count);
+        chunk_cells(i, j, emit_count); chunk_roads(i, j, 1, emit_count); chunk_plaza(i, j, 1, emit_count); chunk_camp(i, j, 1, emit_count);
         pre_ci = i; pre_cj = j;
         if (pre_n > 140) return -1;   /* pesado: segunda passada no proximo quadro, sem pico */
     }
@@ -2390,7 +2465,7 @@ static int build_chunk(int i, int j)
     if (!vu1_mesh_layout()) return -1;
     mesh_lamp = 0.0f;
     road_again = road_ci == i && road_cj == j;   /* o mesmo pedaco: vale o que a primeira passada mediu */
-    chunk_cells(i, j, emit_mesh); chunk_roads(i, j, 1, emit_mesh); chunk_plaza(i, j, 1, emit_mesh);
+    chunk_cells(i, j, emit_mesh); chunk_roads(i, j, 1, emit_mesh); chunk_plaza(i, j, 1, emit_mesh); chunk_camp(i, j, 1, emit_mesh);
     road_again = 0;
     m = vu1_mesh_end();
     return m;
@@ -2591,7 +2666,7 @@ void world_init(void)
         p = world_house_point(1, 5.3f, 0.6f);
         add_prop(PM_FORGE, p.x, p.z, a.yaw, 1.0f);
         p = world_house_point(1, 5.3f, 0.75f);
-        { Obj *f = add_obj(OB_FIRE, p.x, p.z, 0.0f, 0.45f); f->y += 0.78f; f->radius = 0.0f; }
+        add_fire(-1, p.x, p.z, 0.0f)->y += 0.78f;
         p = world_house_point(2, 1.9f, 4.4f);
         add_prop(PM_STALL, p.x, p.z, b.yaw, 1.0f);
     }
@@ -2615,7 +2690,6 @@ void world_init(void)
             float vx = vilas[i][0], vz = vilas[i][1];
             village_houses(vx, vz, h[0], h[1], h[2], h[3], h[4]);
             add_prop(PM_WELL, vx, vz, 0.3f, 1.0f);
-            add_obj(OB_FIRE, vx + 3.0f, vz + 3.0f, 0.0f, 0.45f);
             add_prop(PM_CRATE, vx - 3.4f, vz + 2.6f, 0.4f, 1.0f);
             add_prop(PM_BARREL, vx + 4.0f, vz - 2.0f, 0.0f, 1.0f);
         }
@@ -2964,6 +3038,7 @@ static void near_batch(int mesh, int b, const float *MV, int mir, int *begun)
 static void add_lamp(VV *o, float nl, float k)
 {
     if (nl > 0.0f) { o->r += nl * 0.92f * k; o->g += nl * 0.57f * k; o->b += nl * 0.265f * k; }
+    else if (nl < -999.0f) { nl += 1000.0f; o->r -= nl * k; o->g -= nl * 0.40f * k; o->b -= nl * 0.09f * k; }      /* brasa */
     else { o->r -= nl * k; o->g -= nl * 0.76f * k; o->b -= nl * 0.38f * k; }
 }
 
@@ -3184,6 +3259,7 @@ void world_draw_terrain(void)
                    que ja vai ganhar a malha da VU1 (um por quadro), ela espera a malha */
                 if (!vu1_active() || dc < 34.0f || dc >= ch_r) {
                     chunk_plaza(gci, gcj, dc < 34.0f, emit_ee);
+                    chunk_camp(gci, gcj, dc < 34.0f, emit_ee);
                     chunk_roads(gci, gcj, dc < 34.0f, emit_ee);
                 }
 
@@ -3260,22 +3336,6 @@ void world_draw_terrain(void)
         }
 #endif
     }
-}
-
-/* lenha e brasas: as chamas e a fumaca sao particulas (game.c, world_fires). As fogueiras dos acampamentos (s = 1) so ficam acesas a
-   noite: de dia, lenha e cinza fria */
-static void draw_fire(const Obj *o)
-{
-    V3 b = v3(o->x, o->y, o->z);
-    if (o->s >= 0.99f) {
-        r_box(b, 0.7f, 0.12f, 0.2f, 0.4f, col(80, 56, 36), 0);
-        r_box(b, 0.7f, 0.12f, 0.2f, 2.0f, col(80, 56, 36), 0);
-        if (camp_lit) r_cone(v3(b.x, b.y + 0.04f, b.z), 0.42f, 0.16f, 6, col(230, 80, 24), RF_EMISSIVE);
-        else {
-            r_cone(v3(b.x, b.y + 0.02f, b.z), 0.46f, 0.12f, 6, col(78, 74, 70), 0);
-            r_box(v3(b.x, b.y + 0.08f, b.z), 0.5f, 0.07f, 0.09f, 1.2f, col(34, 28, 24), 0);
-        }
-    } else r_cone(v3(b.x, b.y, b.z), 0.3f, 0.1f, 6, col(230, 80, 24), RF_EMISSIVE);
 }
 
 /* ---------- modelos importados ---------- */
@@ -3365,13 +3425,13 @@ static void ee_prop(const PropLod *t, const float *MV, int mir)
     float lk = world_lamp_k() * inv_night(), lg = LAMP_K * inv_night();
     for (f = 0; f < n; f++) {
         VV vv[4];
-        int nv = f < t->nq ? 4 : 3, tex = t->tex[f] & 0x7f;
+        int nv = f < t->nq ? 4 : 3, tex = PROP_TEX(t->tex[f]);
         for (k = 0; k < nv; k++, i++) {
             const short *p = t->pos + i * 3, *u = t->uv + i * 2;
             const unsigned char *c = t->col + i * 4;
             view_pt(&vv[k], MV, (float)p[0] * PROP_SCALE, (float)p[1] * PROP_SCALE, (float)p[2] * PROP_SCALE);
             vv[k].r = c[0]; vv[k].g = c[1]; vv[k].b = c[2];
-            if (c[3]) { if (t->tex[f] & 0x80) add_lamp(&vv[k], -(float)c[3], lg); else add_lamp(&vv[k], (float)c[3], lk); }
+            if (c[3]) add_lamp(&vv[k], PROP_LUZ(t->tex[f], c[3]), t->tex[f] & 0x80 ? lg : lk);
             vv[k].u = (float)u[0] * PROP_SCALE; vv[k].v = (float)u[1] * PROP_SCALE;
             r_vv_prep(&vv[k]);
         }
@@ -3387,20 +3447,20 @@ static int prop_mesh(const PropLod *t)
     int f, k, base = 0, n = t->nq + t->nt;
     if (!n || !vu1_ready() || !vu1_mesh_begin2(t->nq * 2 + t->nt)) return -1;
     for (f = 0; f < n; f++) {
-        int kind = vu1_tex_static(t->tex[f] & 0x7f);
+        int kind = vu1_tex_static(PROP_TEX(t->tex[f]));
         if (f >= t->nq) vu1_mesh_tri(kind);
         else if (kind) vu1_mesh_quad(kind);
         else { vu1_mesh_tri(0); vu1_mesh_tri(0); }
     }
     if (!vu1_mesh_layout()) return -1;
     for (f = 0; f < n; f++) {
-        int tex = t->tex[f] & 0x7f, nv = f < t->nq ? 4 : 3, m = nv == 4 && !vu1_tex_static(tex) ? 6 : nv;
+        int tex = PROP_TEX(t->tex[f]), nv = f < t->nq ? 4 : 3, m = nv == 4 && !vu1_tex_static(tex) ? 6 : nv;
         for (k = 0; k < m; k++) {
             int i = base + (m == 6 ? two[k] : k);
             const short *p = t->pos + i * 3, *u = t->uv + i * 2;
             const unsigned char *c = t->col + i * 4;
             vu1_mesh_vertex_lamp((float)p[0] * PROP_SCALE, (float)p[1] * PROP_SCALE, (float)p[2] * PROP_SCALE, c[0], c[1], c[2],
-                                 (float)u[0] * PROP_SCALE, (float)u[1] * PROP_SCALE, tex, t->tex[f] & 0x80 ? -(float)c[3] : (float)c[3]);
+                                 (float)u[0] * PROP_SCALE, (float)u[1] * PROP_SCALE, tex, PROP_LUZ(t->tex[f], c[3]));
         }
         base += nv;
     }
@@ -3422,7 +3482,7 @@ static void prop_stream(V3 cp)
     for (i = 0; i < w_nobjs; i++) {
         const Obj *o = &w_objs[i];
         float d;
-        if (nature(o->type) || o->type == OB_FIRE || o->type == OB_BLOCK || fabsf(o->x - cp.x) > 60.0f || fabsf(o->z - cp.z) > 60.0f) continue;
+        if (nature(o->type) || (o->type == OB_FIRE && !IS_CAMPFIRE(o)) || o->type == OB_BLOCK || fabsf(o->x - cp.x) > 60.0f || fabsf(o->z - cp.z) > 60.0f) continue;
         d = dist2d(o->x, o->z, cp.x, cp.z) - prop_info[o->model].lod;
         if (d < best[o->model]) best[o->model] = d;
     }
@@ -3470,16 +3530,16 @@ static void draw_prop(const Obj *o, float d)
 
 void world_set_campfires(int lit) { camp_lit = lit; }
 
-/* fogueiras acesas (posicao da base e tamanho) e chamines das casas perto de (px, pz) */
-int world_fires(float px, float pz, float range, V3 *pos, float *size, int max)
+/* fogos acesos (posicao da base; 0 = forja, 1 a 3 = fogueira: cabana, estrela, caldeirao) e chamines das casas perto de (px, pz) */
+int world_fires(float px, float pz, float range, V3 *pos, int *kind, int max)
 {
     int i, n = 0;
     for (i = 0; i < w_nobjs && n < max; i++) {
         const Obj *o = &w_objs[i];
         if (o->type != OB_FIRE || dist2d(o->x, o->z, px, pz) > range) continue;
-        if (o->s >= 0.99f && !camp_lit) continue;
+        if (IS_CAMPFIRE(o) && !camp_lit) continue;
         pos[n] = v3(o->x, o->y, o->z);
-        size[n++] = o->s;
+        kind[n++] = IS_CAMPFIRE(o) ? 1 + o->model - PM_FIRE_CABANA : 0;
     }
     return n;
 }
@@ -3573,19 +3633,17 @@ void world_draw_objects(void)
         float bound, d;
         V3 c;
         int lit;
-        if (o->type == OB_BLOCK || fabsf(o->x - cp.x) > 52.0f || fabsf(o->z - cp.z) > 52.0f) continue;   /* alem da neblina (48 m) so sobra silhueta da cor dela */
+        if (o->type == OB_BLOCK || (o->type == OB_FIRE && !IS_CAMPFIRE(o)) || fabsf(o->x - cp.x) > 52.0f || fabsf(o->z - cp.z) > 52.0f) continue;   /* alem da neblina (48 m) so sobra silhueta da cor dela */
         if (nature(o->type)) {
             bound = 1.2f * (o->s > 1.0f ? o->s : 1.0f);
             c = v3(o->x, o->y + bound * 0.6f, o->z);
-        } else if (o->type == OB_FIRE) { bound = 1.0f; c = v3(o->x, o->y + 0.2f, o->z); }
-        else {      /* esfera em volta do modelo */
+        } else {    /* esfera em volta do modelo */
             const PropLod *t = &prop_lods[o->model * 2];
             float h = t->height * o->s * 0.5f, r = t->radius * o->s;
             bound = sqrtf(h * h + r * r);
             c = v3(o->x, o->y + h, o->z);
         }
         if (!r_sphere_visible(c, bound) || cam_under(o, cp)) continue;
-        if (o->type == OB_FIRE) { draw_fire(o); continue; }
         d = r_view_dist(c);
         /* casas, taverna e lampioes ja tem a propria luz por vertice */
         lit = !nature(o->type) && prop_lamps[o->model][0][1] >= 0.0f ? 0 : r_firelight_begin(c, bound);
