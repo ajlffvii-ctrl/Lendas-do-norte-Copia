@@ -1,4 +1,5 @@
 #define _DEFAULT_SOURCE
+#include <sys/mman.h>
 /* Plataforma de teste no PC: rasterizador por software + entradas por roteiro.
    Gera capturas PPM dos quadros pedidos. Nao vai para o PS2. */
 #include <stdio.h>
@@ -55,6 +56,7 @@ static unsigned parse_buttons(const char *s)
 
 int plat_init(void)
 {
+    if (getenv("PREFALTA")) mlockall(MCL_CURRENT | MCL_FUTURE);      /* medir tempo sem a primeira leitura de cada pagina no meio */
     const char *script = getenv("SCRIPT"), *snap = getenv("SNAP"), *o = getenv("OUT");
     char line[256];
     FILE *f;
@@ -86,6 +88,9 @@ int plat_init(void)
     }
     if (total_frames == 0) total_frames = 120;
     step_left = nsteps ? steps[0].frames : 0;
+#ifdef VU1_EMU
+    vu1_init();
+#endif
     return 1;
 }
 
@@ -95,9 +100,30 @@ int plat_running(void) { return host_frame < total_frames; }
 float plat_dt(void) { return 1.0f / 60.0f; }
 float plat_work_ms(void) { return 0.0f; }
 float plat_wait_ms(void) { return 0.0f; }
-float plat_free_mb(void) { return 0.0f; }
+float plat_total_ms(void) { return 0.0f; }
+/* VU1_EMU: simulador com o src/vu1.c e o microprograma de verdade (host/vu1_emu.c): a VU1 desenha quando a cadeia DMA manda, e o que o EE poe por
+   cima da cena (sombras, reflexos) espera por ela, como no PS2 */
+#ifdef VU1_EMU
+void emu_comeca(void); void emu_cena(void); void emu_fim(void);
+void plat_cena(void) { emu_cena(); }
+#else
+void plat_cena(void) {}
+int plat_gs_livre(void) { return 1; }
+#endif
+long vu1_host_bytes(void);
+extern float host_mem_mb;
+float plat_free_mb(void)      /* 0 = sem medida (sem VUPROF nem VUDRAW, nada ocupa a memoria das malhas) */
+{
+    static int lido;
+    if (!lido) { const char *e = getenv("MEMMB"); if (e) host_mem_mb = (float)atof(e); lido = 1; }
+    return vu1_host_bytes() ? fmaxf(host_mem_mb - (float)vu1_host_bytes() / 1048576.0f, 0.01f) : 0.0f;
+}
 unsigned int plat_cycles(void) { return (unsigned int)(clock() * (294912000.0 / CLOCKS_PER_SEC)); }
+#ifdef VU1_EMU
+int plat_tex_regs(int tex, unsigned long long r[3]) { r[0] = plat_tex0(tex); r[1] = r[2] = 0; return tex > 0 && tex < TX_COUNT; }
+#else
 int plat_tex_regs(int tex, unsigned long long r[3]) { r[0] = r[1] = r[2] = 0; return tex > 0 && tex < TX_COUNT; }
+#endif
 
 void plat_input(Input *in)
 {
@@ -123,6 +149,9 @@ void plat_begin(unsigned char r, unsigned char g, unsigned char b)
             fb[y][x][0] = r; fb[y][x][1] = g; fb[y][x][2] = b;
             zb[y][x] = 0.0f;
         }
+#ifdef VU1_EMU
+    emu_comeca();
+#endif
 }
 
 static float edge(float ax, float ay, float bx, float by, float px, float py)
@@ -299,7 +328,7 @@ static void fx_flush(void)
 
 /* arvores de longe (impostores): como no PS2, com recorte, neblina e Z gravado */
 static unsigned char hfog[3];
-#define MAX_TSPR 800
+#define MAX_TSPR 1100
 typedef struct { float sx, sy, hw, hh, q, f; int cell, shade, mip; } TSpr;
 static TSpr tspr[MAX_TSPR];
 static int ntspr;
@@ -309,34 +338,36 @@ void plat_tree_sprite(float sx, float sy, float hw, float hh, float q, int cell,
     TSpr *t;
     if (ntspr >= MAX_TSPR || hh < 0.5f || hw < 0.25f) return;
     t = &tspr[ntspr++];
-    t->sx = sx; t->sy = sy; t->hw = hw; t->hh = hh; t->q = q; t->f = fog; t->cell = cell & 3; t->shade = shade; t->mip = mip;
+    t->sx = sx; t->sy = sy; t->hw = hw; t->hh = hh; t->q = q; t->f = fog; t->cell = cell; t->shade = shade; t->mip = mip;
 }
 
+static float tex_sample(const TexImage *t, float u, float v, float out[3]);
 static void tspr_flush(void)
 {
-    const TexImage *t = &tex_images[TX_TREEIMP];
     int i, x, y, k;
     if (nodraw > 0) { ntspr = 0; return; }
     for (i = 0; i < ntspr; i++) {
         const TSpr *s = &tspr[i];
+        int cj = s->cell & 4;
+        TexImage lv = tex_images[cj ? TX_CONJ : TX_TREEIMP];
         int x0 = (int)(s->sx - s->hw), x1 = (int)(s->sx + s->hw) + 1, y0 = (int)(s->sy - s->hh), y1 = (int)(s->sy + s->hh) + 1;
-        float u0 = (float)((s->cell & 1) * 64 + 1), v0 = (float)((s->cell >> 1) * 64 + 1);
+        float u0 = cj ? 1.0f : (float)((s->cell & 1) * 64 + 1), v0 = (float)((cj ? s->cell & 1 : s->cell >> 1 & 1) * 64 + 1), ul = cj ? 126.0f : 62.0f;
+        if (s->mip) { lv.idx = lv.mip[0]; lv.w /= 2; lv.h /= 2; }
         if (x0 < 0) x0 = 0;
         if (y0 < 0) y0 = 0;
         if (x1 > W) x1 = W;
         if (y1 > H) y1 = H;
         for (y = y0; y < y1; y++)
             for (x = x0; x < x1; x++) {
-                int tu = (int)(u0 + ((x + 0.5f) - (s->sx - s->hw)) / (2.0f * s->hw) * 62.0f);
-                int tv = (int)(v0 + ((y + 0.5f) - (s->sy - s->hh)) / (2.0f * s->hh) * 62.0f);
-                unsigned int c;
-                if (tu < 0 || tv < 0 || tu > 127 || tv > 127) continue;
-                c = t->pal[t->idx[tv * 128 + tu]];
-                if ((c >> 24) < 0x10) continue;            /* teste de alfa */
+                float fu = ((x + 0.5f) - (s->sx - s->hw)) / (2.0f * s->hw);
+                float tu = u0 + (s->cell & 8 ? 1.0f - fu : fu) * ul, tc[3];
+                float tv = v0 + ((y + 0.5f) - (s->sy - s->hh)) / (2.0f * s->hh) * 62.0f;
+                if (fu < 0.0f || fu > 1.0f || fabsf((float)y + 0.5f - s->sy) > s->hh) continue;      /* o GS so pinta o ponto que cai dentro */
                 if (s->q < zb[y][x]) continue;
+                if (tex_sample(&lv, tu / 128.0f, tv / 128.0f, tc) < 16.0f) continue;            /* bilinear e teste de alfa */
                 zb[y][x] = s->q;
                 for (k = 0; k < 3; k++) {
-                    float v = (float)((c >> (8 * k)) & 255) * (float)s->shade / 128.0f;
+                    float v = tc[k] * (float)s->shade / 128.0f;
                     v = v + ((float)hfog[k] - v) * s->f;
                     fb[y][x][k] = (unsigned char)(v > 255.0f ? 255.0f : v < 0.0f ? 0.0f : v);
                 }
@@ -344,6 +375,7 @@ static void tspr_flush(void)
     }
     ntspr = 0;
 }
+
 
 /* desenho 2D (HUD e menus): como no PS2, no fim do quadro e em quatro grupos */
 #define MAX_UI 1700
@@ -431,7 +463,7 @@ static void ui_flush(void)
 {
     static const unsigned char grupo[6] = { 0, 1, 1, 2, 2, 3 };
     int g, i;
-    if (nui > host_ui_max) host_ui_max = nui;
+    if (nui > host_ui_max) { host_ui_max = nui; if (getenv("UISTAT")) fprintf(stderr, "UI %d de %d no quadro %d\n", nui, MAX_UI, host_frame); }
     if (nodraw < 0) nodraw = getenv("NODRAW") != 0;
     for (g = 0; g < 4 && !nodraw; g++)
         for (i = 0; i < nui; i++) {
@@ -443,9 +475,30 @@ static void ui_flush(void)
     nui = 0;
 }
 
+/* trabalho de fundo com um relogio de mentira: 8 ms por quadro (SOBRA=ms muda, para testar o jogo apertado) */
+void (*plat_fundo)(void);
+static float fundo_gasto;
+float plat_sobra(void)
+{
+    static float folga = -99.0f;
+    if (folga < -90.0f) folga = getenv("SOBRA") ? (float)atof(getenv("SOBRA")) : 8.0f;
+    return folga - fundo_gasto;
+}
+float plat_custo(unsigned int t0, float nominal) { (void)t0; fundo_gasto += nominal; return nominal; }
+
+#ifdef VU1_EMU
+static void sobre_flush(void);
+#endif
 void plat_end(void)
 {
     int i;
+    fundo_gasto = 0.0f;
+#ifdef VU1_EMU
+    emu_fim();                       /* manda o fim da cena, faz o trabalho de fundo e espera a VU1 */
+    sobre_flush();
+#else
+    if (plat_fundo) plat_fundo();
+#endif
     tspr_flush();
     fx_flush();
     ui_flush();
@@ -473,8 +526,21 @@ static unsigned char hfog[3] = { 160, 170, 180 };   /* (declarada antes, para as
 
 int plat_tex_init(void) { return 1; }
 static const TexImage *tex_outfit, *tex_npc;
+static TexImage tex_ceu;             /* TX_CLOUDS: a imagem e a paleta trocam durante o jogo */
+int plat_ceu_folha(const unsigned char *idx, int linhas)
+{
+    if (!tex_ceu.w) tex_ceu = tex_images[TX_CLOUDS];
+    if (tex_ceu.idx == idx) return 0;
+    tex_ceu.idx = idx; tex_ceu.h = linhas > 128 ? 256 : 128;
+    return 1;
+}
+void plat_ceu_paleta(const unsigned int *pal) { if (!tex_ceu.w) tex_ceu = tex_images[TX_CLOUDS]; tex_ceu.pal = pal; }
 static TexImage npc_lv[4];           /* niveis da roupa de morador (256, 128, 64, 32) */
 void plat_tex_set(int tex, const void *image) { if (tex == TX_OUTFIT) tex_outfit = (const TexImage *)image; }
+#ifdef VU1_EMU
+#define plat_outfit_npc roupa_npc      /* chega pelo VIF1, no meio da cena (emu_imagem) */
+#define plat_carta_tex carta_npc
+#endif
 void plat_outfit_npc(const void *image, int far_)
 {
     const TexImage *t = (const TexImage *)image;
@@ -488,6 +554,12 @@ void plat_outfit_npc(const void *image, int far_)
         if (k) npc_lv[k].idx = t->mip[k - 1];
     }
 }
+void plat_carta_tex(const void *image) { tex_npc = (const TexImage *)image; npc_lv[0] = *tex_npc; }
+#ifdef VU1_EMU
+#undef plat_outfit_npc
+#undef plat_carta_tex
+void emu_imagem(int op, const void *p, int a) { if (op == 1) roupa_npc(p, a); else if (op == 2) carta_npc(p); }
+#endif
 /* nivel do mipmap pela distancia, como o GS (LOD = log2(z) + log2(densidade / foco)), para as roupas de morador */
 static const TexImage *npc_level(int tex, float q)
 {
@@ -496,9 +568,15 @@ static const TexImage *npc_level(int tex, float q)
     if (k < far_) k = far_;
     return &npc_lv[k > 3 ? 3 : k];
 }
-static const TexImage *tex_get(int tex) { return tex == TX_OUTFIT ? tex_outfit : tex >= TX_NPC && tex <= TX_HAIRFAR ? &npc_lv[0] : &tex_images[tex]; }
+static const TexImage *tex_get(int tex) { return tex == TX_OUTFIT ? tex_outfit : tex >= TX_NPC && tex <= TX_CARTA ? &npc_lv[0] : &tex_images[tex]; }
 int plat_tex_ok(void) { return 1; }
-unsigned long long plat_tex0(int tex) { return (tex > 0 && tex < TX_COUNT && (tex != TX_OUTFIT || tex_outfit)) ? 1ull : 0ull; }
+unsigned long long plat_tex0(int tex) { return (tex > 0 && tex < TX_COUNT && (tex != TX_OUTFIT || tex_outfit)) ? (
+#ifdef VU1_EMU
+    0x4500ull + (unsigned)tex
+#else
+    1ull
+#endif
+    ) : 0ull; }
 int plat_tex_queue(int tex) { return plat_tex0(tex) != 0; }
 void plat_set_fog(unsigned char r, unsigned char g, unsigned char b) { hfog[0] = r; hfog[1] = g; hfog[2] = b; }
 
@@ -522,9 +600,24 @@ static float tex_sample(const TexImage *t, float u, float v, float out[3])
     }
 }
 
+/* mipmaps das texturas do cenario, como o GS: o nivel sai da distancia (q) e dos texels por metro da textura */
+float host_dens;
+static const TexImage *niveis_de(int tex, float lim[3])
+{
+    static TexImage lv[TX_COUNT][4];
+    const TexImage *t = &tex_images[tex];
+    float d = host_dens > 0.0f ? host_dens : t->density, extra = d < 60.0f ? 0.25f : 0.0f;
+    int k;
+    if (d <= 0.0f || !t->mip[0] || !t->w) return 0;
+    if (!lv[tex][0].w) for (k = 0; k < 4; k++) { lv[tex][k] = *t; lv[tex][k].w = t->w >> k; lv[tex][k].h = t->h >> k; if (k) lv[tex][k].idx = t->mip[k - 1]; }
+    for (k = 0; k < 3; k++) lim[k] = 0.25f * d / (457.0f * (float)W / 640.0f * powf(2.0f, (float)k + 0.5f - extra));       /* abaixo deste q, nivel k + 1 */
+    return lv[tex];
+}
+
 void plat_tri_tex(const SV *a, const SV *b, const SV *c, int tex)
 {
-    const TexImage *t;
+    const TexImage *t, *lv = 0;
+    float lim[3];
     float area;
     int minx, maxx, miny, maxy, x, y, fios = TX_IS_HAIR(tex);
     if (tex <= 0 || tex >= TX_COUNT) { plat_tri(a, b, c); return; }
@@ -534,6 +627,7 @@ void plat_tri_tex(const SV *a, const SV *b, const SV *c, int tex)
     t = tex_get(tex);
     if (tex >= TX_NPC && tex <= TX_HAIRFAR) t = npc_level(tex, (a->q + b->q + c->q) / 3.0f);
     if (!t || !t->w) { plat_tri(a, b, c); return; }
+    if (tex < TX_OUTFIT) lv = niveis_de(tex, lim);
     area = edge(a->x, a->y, b->x, b->y, c->x, c->y);
     if (area == 0.0f) return;
     minx = (int)fminf(a->x, fminf(b->x, c->x)); maxx = (int)fmaxf(a->x, fmaxf(b->x, c->x)) + 1;
@@ -557,6 +651,7 @@ void plat_tri_tex(const SV *a, const SV *b, const SV *c, int tex)
             u = (w0 * a->u * a->q + w1 * b->u * b->q + w2 * c->u * c->q) * iq;
             v = (w0 * a->v * a->q + w1 * b->v * b->q + w2 * c->v * c->q) * iq;
             f = (w0 * a->f + w1 * b->f + w2 * c->f) / 255.0f;
+            if (lv) t = &lv[q < lim[2] ? 3 : q < lim[1] ? 2 : q < lim[0]];
             al = tex_sample(t, u, v, tc);
             if (fios) { if (al < 1.0f) continue; if (al >= 80.0f) zb[y][x] = q; al = al > 128.0f ? 1.0f : al / 128.0f; }      /* cabelo: plat_hair_state */
             else { if (al < 16.0f) continue; zb[y][x] = q; al = 1.0f; }     /* teste de alfa do GS (recorte) */
@@ -571,11 +666,37 @@ void plat_tri_tex(const SV *a, const SV *b, const SV *c, int tex)
             }
         }
 }
+#ifndef VU1_EMU
 void plat_hair_state(int on) { (void)on; }
+#endif
 
 float plat_queue_ms(void) { return 0.0f; }
 
 /* sombra: escurece o que ja esta desenhado (testa a profundidade, nao grava) */
+#ifdef VU1_EMU
+static void sombra_tri(const SV *a, const SV *b, const SV *c, unsigned char alpha);
+static void reflexo_tri(const SV *a, const SV *b, const SV *c, int tex);
+static struct { SV v[3]; int k, reflexo; } sobre[4000]; static int nsobre;
+static void sobre_poe(const SV *a, const SV *b, const SV *c, int k, int reflexo)
+{
+    if (nsobre == 4000) return;
+    sobre[nsobre].v[0] = *a; sobre[nsobre].v[1] = *b; sobre[nsobre].v[2] = *c; sobre[nsobre].k = k; sobre[nsobre++].reflexo = reflexo;
+}
+void plat_shadow_tri(const SV *a, const SV *b, const SV *c, unsigned char alpha) { sobre_poe(a, b, c, alpha, 0); }
+void plat_refl_tri(const SV *a, const SV *b, const SV *c, int tex) { sobre_poe(a, b, c, tex, 1); }
+static void sobre_flush(void)
+{
+    int i, r;
+    for (r = 1; r >= 0; r--)
+        for (i = 0; i < nsobre; i++) if (sobre[i].reflexo == r) {
+            const SV *v = sobre[i].v;
+            if (r) reflexo_tri(v, v + 1, v + 2, sobre[i].k); else sombra_tri(v, v + 1, v + 2, (unsigned char)sobre[i].k);
+        }
+    nsobre = 0;
+}
+#define plat_shadow_tri static sombra_tri
+#define plat_refl_tri static reflexo_tri
+#endif
 void plat_shadow_tri(const SV *a, const SV *b, const SV *c, unsigned char alpha)
 {
     const TexImage *t = &tex_images[TX_FX];
@@ -613,8 +734,8 @@ void plat_shadow_tri(const SV *a, const SV *b, const SV *c, unsigned char alpha)
         }
 }
 
-/* nuvens: mistura com o fundo (opacidade = alfa da textura * r / 128) */
-void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
+/* reflexo na agua: mistura com o fundo (opacidade = alfa da textura * r / 128) */
+static void tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
 {
     const TexImage *t;
     float area;
@@ -622,7 +743,7 @@ void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
     if (tex < 0 || tex >= TX_COUNT) return;
     if (nodraw < 0) nodraw = getenv("NODRAW") != 0;
     if (nodraw) return;
-    t = tex ? &tex_images[tex] : 0;
+    t = tex == TX_CLOUDS ? &tex_ceu : tex ? &tex_images[tex] : 0;
     area = edge(a->x, a->y, b->x, b->y, c->x, c->y);
     if (area == 0.0f) return;
     minx = (int)fminf(a->x, fminf(b->x, c->x)); maxx = (int)fmaxf(a->x, fmaxf(b->x, c->x)) + 1;
@@ -647,6 +768,10 @@ void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
             if (al > 1.0f) al = 1.0f;
             cr = (w0 * a->g + w1 * b->g + w2 * c->g); cg = cr;
             cb2 = (w0 * a->b + w1 * b->b + w2 * c->b);
+            if (t) {
+                float kr = cr / 128.0f, kb = cb2 / 128.0f;
+                cr = fminf(tc[0] * kr, 255.0f); cg = fminf(tc[1] * kr, 255.0f); cb2 = fminf(tc[2] * kb, 255.0f);
+            }
             fb[y][x][0] = (unsigned char)(fb[y][x][0] * (1 - al) + cr * al);
             fb[y][x][1] = (unsigned char)(fb[y][x][1] * (1 - al) + cg * al);
             fb[y][x][2] = (unsigned char)(fb[y][x][2] * (1 - al) + cb2 * al);
@@ -654,7 +779,34 @@ void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
 }
 
 /* no PC a ordem de desenho ja e a das chamadas (a "VU" desenha na hora) */
-void plat_refl_tri(const SV *a, const SV *b, const SV *c, int tex) { plat_tri_tex_blend(a, b, c, tex); }
+void plat_refl_tri(const SV *a, const SV *b, const SV *c, int tex) { tri_tex_blend(a, b, c, tex); }
+
+/* nuvens: tiras com a folha TX_CLOUDS (a paleta e a de nuvem_pal, que o jogo refaz), misturadas ao fundo, com neblina, sem olhar a profundidade */
+void plat_ceu_tira(const CeuV *v, int n)
+{
+    int i, x, y;
+    if (nodraw < 0) nodraw = getenv("NODRAW") != 0;
+    if (nodraw) return;
+    for (i = 0; i + 2 < n; i++) {
+        const CeuV *a = &v[i], *b = &v[i + 1], *c = &v[i + 2];
+        float area = edge(a->x, a->y, b->x, b->y, c->x, c->y);
+        int minx = (int)fmaxf(fminf(a->x, fminf(b->x, c->x)), 0.0f), maxx = (int)fminf(fmaxf(a->x, fmaxf(b->x, c->x)) + 1.0f, (float)W);
+        int miny = (int)fmaxf(fminf(a->y, fminf(b->y, c->y)), 0.0f), maxy = (int)fminf(fmaxf(a->y, fmaxf(b->y, c->y)) + 1.0f, (float)H);
+        if (area == 0.0f) continue;
+        for (y = miny; y < maxy; y++)
+            for (x = minx; x < maxx; x++) {
+                float px = x + 0.5f, py = y + 0.5f, w0 = edge(b->x, b->y, c->x, c->y, px, py) / area, w1 = edge(c->x, c->y, a->x, a->y, px, py) / area, w2 = 1.0f - w0 - w1, q, al, f, tc[3];
+                int k;
+                if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                if ((i & 1) ? (w0 == 0 || w1 == 0 || w2 == 0) : 0) continue;
+                q = w0 * a->q + w1 * b->q + w2 * c->q;
+                al = tex_sample(&tex_ceu, (w0 * a->u * a->q + w1 * b->u * b->q + w2 * c->u * c->q) / q, (w0 * a->v * a->q + w1 * b->v * b->q + w2 * c->v * c->q) / q, tc);
+                al *= (w0 * a->a + w1 * b->a + w2 * c->a) / (128.0f * 128.0f);
+                f = (w0 * a->f + w1 * b->f + w2 * c->f) / 255.0f;
+                for (k = 0; k < 3; k++) { float o = tc[k] * f + hfog[k] * (1.0f - f); fb[y][x][k] = (unsigned char)(fb[y][x][k] * (1.0f - al) + o * al); }
+            }
+    }
+}
 
 /* diagnostico de travamento (so no PS2) */
 volatile int plat_where;
