@@ -153,8 +153,9 @@ def paint(pieces, atlas, lows, bvh, mats, light=None):
             continue
         side = getattr(pc, "side", None)
         T, A, isl = pc.T, pc.A, pc.isl
+        face = np.arange(len(T))
         if side is not None and len(pc.islands) and getattr(pc, "mirror", True):
-            T, A, isl = T[side > 0], A[side > 0], isl[side > 0]
+            T, A, isl, face = T[side > 0], A[side > 0], isl[side > 0], face[side > 0]
         V = np.c_[pc.auv * n, np.zeros(len(pc.auv))]
         idb, b1, b2, _ = geo.raster(V, A, n, n)
         m = idb >= 0
@@ -173,6 +174,8 @@ def paint(pieces, atlas, lows, bvh, mats, light=None):
         c.cur = ip(pc.cur[:, None], T)[:, 0]
         c.pan = ip(pc.pan[:, None], A)[:, 0] if hasattr(pc, "pan") else None
         c.pc = pc
+        c.face = face[t]
+        c.lig = ip(pc.ligacao, T) if getattr(pc, "ligacao", None) is not None else None      # na pose de ligacao
         lo = lows.get(pc.name)
         if lo is not None:
             LT, LA, LN = lo
@@ -286,7 +289,7 @@ def reduce_piece(pc, target, smoothN=3, bone_w=0.4, seam_w=10.0, wgt=None):
 
 def palette(img, mask=None, n=256, dither=0.6):
     """256 cores (k-means no espaco Lab) e indices com difusao de erro leve"""
-    s = img.shape[0]
+    h, s = img.shape[:2]
     im = np.clip(img, 0, 255).astype(np.float32)
     lab = cv2.cvtColor(im / 255.0, cv2.COLOR_RGB2Lab)
     px = lab[mask] if mask is not None else lab.reshape(-1, 3)
@@ -300,15 +303,15 @@ def palette(img, mask=None, n=256, dither=0.6):
     from scipy.spatial import cKDTree
     tr = cKDTree(pal)
     buf = im.astype(np.float64).copy()
-    idx = np.zeros((s, s), np.uint8)
-    for y in range(s):
+    idx = np.zeros((h, s), np.uint8)
+    for y in range(h):
         for x in range(s):
             c = buf[y, x]
             _, i = tr.query(c)
             idx[y, x] = i
             e = (c - pal[i]) * dither
             if x + 1 < s: buf[y, x + 1] += e * 7 / 16
-            if y + 1 < s:
+            if y + 1 < h:
                 if x: buf[y + 1, x - 1] += e * 3 / 16
                 buf[y + 1, x] += e * 5 / 16
                 if x + 1 < s: buf[y + 1, x + 1] += e / 16

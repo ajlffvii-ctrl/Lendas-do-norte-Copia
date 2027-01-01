@@ -1,4 +1,4 @@
-"""Arvores, pedras, toco e arbustos do cenario a partir do 'low poly nature pack' de flo-bit (CC0):
+"""Pedras, toco, arbustos e samambaias do cenario (as arvores, o capim e as pedras grandes sao de build_natureza.py) a partir do 'low poly nature pack' de flo-bit (CC0):
 https://github.com/flo-bit/low-poly-asset-packs  (nature-pack/obj)
 
 Cada modelo vira duas versoes (perto e longe), reduzidas por colapso de arestas (QEM),
@@ -18,10 +18,6 @@ from decimate import decimate          # noqa: E402
 
 # (nome no pacote, nome no jogo, altura final em m, triangulos perto, triangulos longe)
 MODELS = [
-    ("common_tree_1", "oak1", 6.0, 420, 200),
-    ("common_tree_2", "oak2", 5.4, 380, 180),
-    ("common_tree_3", "oak3", 6.0, 420, 200),
-    # pedras, toco e arbustos (mesmo pacote)
     ("stone_4", "rock1", 1.3, 140, 60),
     ("stone_5", "rock2", 1.3, 72, 40),
     ("stone_2", "rock3", 1.0, 40, 30),
@@ -328,7 +324,8 @@ def clutter_patch(variant, seed):
         a0 = rng.uniform(0, np.pi)
         for a in (a0, a0 + np.pi / 2):
             d = np.array([np.cos(a), 0.0, np.sin(a)])
-            _quad(out, tex, np.array([x, h / 2 - 0.03, z]), d * w / 2, np.array([0, h / 2, 0]), [0, 1, 1, 0],
+            # o alto da folha fica um ponto para dentro: na borda o filtro misturava o pe do capim (a textura repete) e saia um risco
+            _quad(out, tex, np.array([x, h / 2 - 0.03, z]), d * w / 2, np.array([0, h / 2, 0]), [0, 1, 1, 0.017],
                   [np.clip(c, 0, 255) for c in cols], TX_FLOWERS if fl else TX_TUFT)
     for k in range(npb):
         x, z = spot()
@@ -428,20 +425,19 @@ def main():
             lines.append("static const unsigned char %s_t[%d] = { %s };" % (cname, len(tex), ", ".join(map(str, tex))))
             table.append((cname, len(vs), height, rad))
             print("%-8s %-4s %4d triangulos (original %d)" % (name, lod, len(tex), len(F)))
-    # capim, flores e pedrinhas do chao (uma celula de 2 x 2 m; mesma malha perto e longe)
-    for v in range(6):
+    # samambaias do chao da mata (uma celula de 2 x 2 m; a mesma malha perto e longe)
+    for v in (4, 5):
         vs, tex = clutter_patch(v, 100 + v)
-        for lod in ("near", "far"):
-            cname = "tr_grass%d_%s" % (v + 1, lod)
-            lines.append("static const float %s_v[%d] = {" % (cname, vs.size))
-            for row in vs:
-                lines.append("    " + ", ".join("%.4ff" % x for x in row) + ",")
-            lines.append("};")
-            lines.append("static const unsigned char %s_t[%d] = { %s };" % (cname, len(tex), ", ".join(map(str, tex))))
-            table.append((cname, len(vs), 0.6, 1.0))
-        print("grass%d    %4d triangulos" % (v + 1, len(tex)))
+        cname = "tr_samambaia%d_near" % (v - 3)
+        lines.append("static const float %s_v[%d] = {" % (cname, vs.size))
+        for row in vs:
+            lines.append("    " + ", ".join("%.4ff" % x for x in row) + ",")
+        lines.append("};")
+        lines.append("static const unsigned char %s_t[%d] = { %s };" % (cname, len(tex), ", ".join(map(str, tex))))
+        table += [(cname, len(vs), 0.6, 1.0)] * 2
+        print("samambaia%d %4d triangulos" % (v - 3, len(tex)))
     lines.append("")
-    lines.append("const TreeLod tree_lods[TREE_NMODELS * 2] = {")
+    lines.append("const TreeLod tree_lods[TREE_NBASE * 2] = {")
     for cname, nv, h, r in table:
         lines.append("    { %d, %s_v, %s_t, %.3ff, %.3ff }," % (nv, cname, cname, h, r))
     lines.append("};")

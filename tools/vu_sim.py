@@ -1,6 +1,6 @@
 """Simulador simples da VU1 (semantica sequencial, float32) para conferir o microprograma.
 
-So cobre as instrucoes usadas em src/vu1_draw.vsm. Usado por tools/vu_check.py para comparar
+So cobre as instrucoes usadas em src/vu1_draw.vsm. Usado por tools/vu_check_cena.py e tools/vu_check_pers.py para comparar
 a saida do microprograma novo com a do antigo, lote por lote.
 """
 import re
@@ -165,6 +165,11 @@ def exec_upper(vu, s, vf, acc, q):
                 iv = int(np.trunc(np.float64(v[k]) * (1 << sh)))
                 iv = max(-2 ** 31, min(2 ** 31 - 1, iv))
                 raw[k] = iv & 0xffffffff
+        return
+    if base.startswith("itof"):
+        sh = int(base[4:])
+        raw = src(a[1]).view(np.uint32)
+        write(a[0], [F32(np.int32(np.uint32(raw[k]))) / F32(1 << sh) for k in range(4)])
         return
     m = re.match(r"(madda|msuba|mula|adda|suba|madd|msub|mul|add|sub|max|mini)([xyzwq]?)$", base)
     if not m:
