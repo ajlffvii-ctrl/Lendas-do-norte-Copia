@@ -19,6 +19,7 @@
 #include "tex.h"
 #include "ui_data.h"
 #include "chama_data.h"
+#include "nuvem.h"
 
 static GSGLOBAL *gs;
 static char pad_buf[256] __attribute__((aligned(64)));
@@ -28,12 +29,10 @@ static float frame_dt = 1.0f / 60.0f;
 static int prims;
 static float work_ms;
 
-static float wait_ms;
+static float wait_ms, total_ms;
 static unsigned int frame_start;
-
-#ifndef LDN_SINGLEBUF
-static int flipped_early;
-#endif
+static int cena_foi;                 /* o fundo deste quadro ja foi para o GS: dali ate o fim da cena o GIF e da VU1 */
+static void tex_frame_state(void);
 
 static unsigned int read_count(void);
 static void queue_exec(void);
@@ -143,43 +142,35 @@ void plat_watchdog_start(void)
 static float queue_ms, queue_acc;
 float plat_queue_ms(void) { return queue_ms; }
 
-/* fila dos desenhos do EE. Em serie ela vai ao GS a cada 1200 desenhos (ate 250 KB), entao 384 KB por lado bastam: o gsKit separa
-   1 MB por lado e mais 256 KB para uma fila permanente que nao usamos, e esses 1,5 MB faltavam para o chao de longe caber na VU1 */
-#if defined(LDN_SERIAL) || defined(LDN_SINGLEBUF)
+/* fila dos desenhos do EE. O fundo da tela vai a cada 1200 desenhos (ate 250 KB) e o resto do quadro cabe de uma vez, entao 384 KB por lado
+   bastam: o gsKit separa 1 MB por lado e mais 256 KB para uma fila permanente que nao usamos, e esses 1,5 MB faltavam para o chao de longe
+   caber na VU1 */
 #define QUEUE_KB 384
-#else
-#define QUEUE_KB 1024
-#endif
 
+/* manda a fila antes da hora (ela encheu). No meio da cena a VU1 acaba primeiro o que ja recebeu: os dois no GIF ao mesmo tempo misturariam os
+   registradores um do outro */
+static void fila_cheia(void)
+{
+    unsigned int t0 = read_count();
+    int w = plat_where;
+    plat_where = 11;
+    if (cena_foi) vu1_frame_drena();
+    queue_exec();
+    if (cena_foi) tex_frame_state();
+    plat_where = w;
+    queue_acc += (float)(read_count() - t0) / 294912.0f;
+    prims = 0;
+}
+static int fila_perto(u32 bytes)
+{
+    GSQUEUE *q = gs->CurQueue;
+    return (u32)q->pool_cur + bytes >= (u32)q->pool_max[q->dbuf];
+}
+/* lugar na fila para mais estes bytes (os efeitos e o HUD vao inteiros): se faltar, o que ja esta nela vai agora */
+static void cabe(int qw) { if (fila_perto((u32)qw * 16 + 4096)) fila_cheia(); }
 static void count_prim(void)
 {
-#if defined(LDN_SERIAL) || defined(LDN_SINGLEBUF)
-    GSQUEUE *q = gs->CurQueue;
-    if (++prims >= 1200 || (u32)q->pool_cur + 98304 >= (u32)q->pool_max[q->dbuf]) {
-        unsigned int t0 = read_count();
-        int w = plat_where;
-        plat_where = 11;
-        queue_exec();
-        plat_where = w;
-        queue_acc += (float)(read_count() - t0) / 294912.0f;
-        prims = 0;
-    }
-#else
-    /* fila quase cheia (muito desenho pelo EE): mostra o quadro anterior agora e ja manda
-       o que este quadro tem; o resto vai no fim */
-    GSQUEUE *q = gs->CurQueue;
-    prims++;
-    if ((u32)q->pool_cur + 262144 >= (u32)q->pool_max[q->dbuf]) {
-        if (!flipped_early) {
-            vu1_frame_wait();
-            flip_screen(vs_count - 1);
-            flipped_early = 1;
-        }
-        queue_exec();
-        dma_wait();
-        prims = 0;
-    }
-#endif
+    if ((++prims >= 1200 && !cena_foi) || fila_perto(98304)) fila_cheia();
 }
 
 /* ---- esperas do GS/DMA com limite ----
@@ -210,13 +201,23 @@ static void sync_gs_packet(u64 *pk)
         if (read_count() - t0 > HALF_SEC / 25) break;  /* 20 ms */
 }
 
+/* um FINISH pelo GIF: volta quando o GS acabou tudo o que tinha recebido (ou em 20 ms) */
+static void gs_acaba(void)
+{
+    static u64 pk[4] __attribute__((aligned(64)));
+    pk[0] = GIF_TAG(1, 1, 0, 0, 0, 1);
+    pk[1] = GIF_AD;
+    pk[2] = 0;
+    pk[3] = GS_FINISH;
+    sync_gs_packet(pk);
+}
+
 /* roupa dos moradores: o que a vaga da memoria de video vai ter neste ponto do quadro (ver plat_outfit_npc) */
 static const TexImage *npc_img;
 static int npc_near;                 /* com o nivel de 256x256 (senao, so de 128x128 para baixo) */
 
 void plat_gpu_reset(void)
 {
-    static u64 pk[4] __attribute__((aligned(64)));
     plat_gpu_resets++;
     npc_img = 0;                                       /* o envio de uma textura pode ter ficado pela metade */
     /* para os DMAs do VIF1 (cena da VU1) e do GIF (fila do EE) */
@@ -229,12 +230,7 @@ void plat_gpu_reset(void)
     R32(0x10003000) = 1;                               /* GIF_CTRL: reinicia o GIF */
     GS_CSR_REG = 1;                                    /* GS parado num SIGNAL: libera */
     vu1_after_reset();                                 /* VIF1 de novo pronto (e o canal termina normal) */
-    /* um FINISH pelo GIF: o canal 2 termina normal e o GS avisa que esta livre */
-    pk[0] = GIF_TAG(1, 1, 0, 0, 0, 1);
-    pk[1] = GIF_AD;
-    pk[2] = 0;
-    pk[3] = GS_FINISH;
-    sync_gs_packet(pk);
+    gs_acaba();                                        /* o canal 2 termina normal e o GS avisa que esta livre */
     gs->FirstFrame = GS_SETTING_ON;
 }
 
@@ -256,7 +252,6 @@ static void queue_exec(void)
     gsKit_queue_exec(gs);
 }
 
-#if defined(LDN_SERIAL) || defined(LDN_SINGLEBUF)
 /* espera o GS desenhar tudo o que ja recebeu: a ultima fila termina com um FINISH */
 static void queue_wait(void)
 {
@@ -264,7 +259,17 @@ static void queue_wait(void)
     while (!(GS_CSR_REG & 2) || !dma_idle())
         if (read_count() - t0 > HALF_SEC) { plat_gpu_reset(); break; }
 }
-#endif
+
+/* ---- a cena: a VU1 desenha enquanto o EE monta (ver vu1.c) ---- */
+int plat_gs_livre(void) { return cena_foi && (GS_CSR_REG & 2) && !(R32(0x1000A000) & 0x100); }
+void plat_cena(void)
+{
+    if (cena_foi || !vu1_junto || !vu1_active()) return;
+    queue_exec();
+    prims = 0;
+    cena_foi = 1;
+    tex_frame_state();               /* a fila de agora em diante so vai depois da VU1: comeca com os registradores de novo */
+}
 
 /* fecha um pacote A+D: se escrevemos menos do que o GIFtag diz, completa com NOP (0x7F);
    um registrador a menos fazia o GS ler lixo como registrador (podia travar o GS) */
@@ -310,8 +315,7 @@ static void flip_screen(unsigned int done)
     }
 }
 
-/* a fila so vai ao GS no fim do quadro (enquanto isso a VU1 desenha o quadro anterior);
-   se ela estiver quase cheia, o resto do quadro fica sem esses triangulos em vez de estourar */
+/* se a fila estiver quase cheia, o resto do quadro fica sem esses triangulos em vez de estourar */
 static int queue_room(void)
 {
     GSQUEUE *q = gs->CurQueue;
@@ -403,6 +407,16 @@ static float axis(unsigned char v)
     return f;
 }
 
+/* analogico esquerdo: zona morta redonda e curso cheio, para os niveis de corrida serem iguais em qualquer direcao */
+static void alavanca(unsigned char h, unsigned char v, float *x, float *y)
+{
+    float a = ((float)h - 127.5f) / 127.5f, b = ((float)v - 127.5f) / 127.5f, r = sqrtf(a * a + b * b), k;
+    if (r < 0.24f) { *x = *y = 0.0f; return; }
+    k = (r - 0.24f) / 0.70f;
+    if (k > 1.0f) k = 1.0f;
+    *x = a * k / r; *y = b * k / r;
+}
+
 void plat_input(Input *in)
 {
     struct padButtonStatus b;
@@ -432,17 +446,15 @@ void plat_input(Input *in)
     if (d & PAD_R3) in->buttons |= BTN_R3;
 
     if (padInfoMode(0, 0, PAD_MODECURID, 0) == PAD_TYPE_DUALSHOCK) {
-        in->lx = axis(b.ljoy_h);
-        in->ly = axis(b.ljoy_v);
+        alavanca(b.ljoy_h, b.ljoy_v, &in->lx, &in->ly);
         in->rx = axis(b.rjoy_h);
         in->ry = axis(b.rjoy_v);
     }
 }
 
-static void tex_frame_state(void);
-
 void plat_begin(unsigned char r, unsigned char g, unsigned char b)
 {
+    cena_foi = 0;
     gsKit_clear(gs, GS_SETREG_RGBAQ(r, g, b, 0x80, 0x00));
     tex_frame_state();
 }
@@ -516,6 +528,9 @@ static u64 lod_k(float density, float extra)
 #define HERO_PAL_BLOCK 28
 static u32 fit_hero, fit_npc;             /* enderecos em bytes; 0 = nao coube (roupa so com cor por vertice) */
 static u32 ui_vram;                       /* onde entram os atlas do HUD: a vaga dos moradores */
+#define NUV_PAGES 6                       /* folha das nuvens: 256 x 192, sem mipmap */
+static u32 nuv_vram, nuv_pal;             /* a paleta dela fica num canto livre da pagina de outra textura */
+static const unsigned char *nuv_img;
 static int npc_on;                        /* moradores com textura */
 
 static u32 fit_l1(void) { return fit_npc + 8 * 8192; }
@@ -527,12 +542,14 @@ void plat_tex_set(int tex, const void *image)
     const TexImage *t = (const TexImage *)image;
     int k;
     if (tex != TX_OUTFIT || !fit_hero || !t || t->w != 256) return;
-    vu1_frame_wait();                     /* nada desenhando com a imagem antiga */
+    vu1_frame_drena();                    /* nada desenhando com a imagem antiga, e o GIF livre */
     dma_wait();
     for (k = 0; k < 256; k++) clut[(k & ~0x18) | ((k & 0x08) << 1) | ((k & 0x10) >> 1)] = t->pal[k];
     FlushCache(0);
     gsKit_texture_send((u32 *)t->idx, 256, 256, fit_hero, GS_PSM_T8, 4, GS_CLUT_TEXTURE);
     gsKit_texture_send(clut, 16, 16, fit_shared() + HERO_PAL_BLOCK * 256, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
+    dma_wait();
+    gs_acaba();                           /* a imagem chegou inteira: a VU1 pode voltar a usar o GIF */
     cur_tex = -1;                         /* o proximo TEX0 recarrega a paleta */
 }
 
@@ -580,6 +597,23 @@ void plat_outfit_npc(const void *image, int far_)
     if (vu1_stream(t->gs + off * 16, FIT_GS_QW - off)) { npc_img = t; npc_near = !far_; }
 }
 
+/* mapa: imagem de 256x256 e paleta, sem mipmaps (o desenho e sempre ampliado) */
+void plat_carta_tex(const void *image)
+{
+    const TexImage *t = (const TexImage *)image;
+    if (!npc_on || !t || !t->gs || !vu1_active() || npc_img == t) return;
+    if (!*(u64 *)t->gs) {
+        u64 *p = (u64 *)(t->gs + (6 + 4096 + 6 + 64) * 16);
+        fit_tag(t->gs, 0, fit_npc, 4, GS_PSM_T8, 256, 256, 4096);
+        fit_tag(t->gs, 6 + 4096, fit_shared() + PAL_BLOCK * 256, 1, GS_PSM_CT32, 16, 16, 64);
+        p[0] = 1ull | (1ull << 15) | (1ull << 60);      /* fim do pacote (EOP) */
+        p[1] = 0x0Eull;
+        p[2] = 0;
+        p[3] = GS_TEXFLUSH;
+    }
+    if (vu1_stream(t->gs, 6 + 4096 + 6 + 64 + 2)) { npc_img = t; npc_near = 1; }
+}
+
 /* teste de alfa dos cabelos: do meio para cima grava imagem e profundidade; abaixo disso so a imagem (AFAIL = FB_ONLY). Depois volta ao
    teste do resto da cena */
 void plat_hair_state(int on)
@@ -608,7 +642,7 @@ int plat_tex_init(void)
     static u32 clut[256] __attribute__((aligned(64)));
     u32 need = 0, base, page, fits = FIT_PAGES * 8192, skew = (8192 - (gs->CurrentPointer & 8191)) & 8191;
     int i, k;
-    for (i = 1; i < TX_COUNT; i++) if (tex_images[i].w) need += (u32)tex_pages(tex_images[i].w) * 8192;
+    for (i = 1; i < TX_COUNT; i++) if (tex_images[i].w) need += (u32)(i == TX_CLOUDS ? NUV_PAGES : tex_pages(tex_images[i].w)) * 8192;
     base = gsKit_vram_alloc(gs, need + fits + skew, GSKIT_ALLOC_USERBUFFER);
     if (base == GSKIT_ALLOC_ERROR) {      /* sem as vagas de roupa */
         fits = 0;
@@ -628,6 +662,15 @@ int plat_tex_init(void)
         u32 a0 = page, shared, lv[4], vclut;
         int w = t->w, tbw[4], lw;
         if (!w) continue;                 /* vaga sem uso */
+        if (i == TX_CLOUDS) {
+            nuv_vram = page; nuv_img = t->idx;
+            FlushCache(0);
+            gsKit_texture_send((u32 *)t->idx, 256, NUVEM_ALTURA, page, GS_PSM_T8, 4, GS_CLUT_TEXTURE);
+            tex0v[i] = GS_SETREG_TEX0(page / 256, 4, GS_PSM_T8, 8, 8, 1, 0, nuv_pal / 256, GS_PSM_CT32, 0, 0, GS_CLUT_STOREMODE_LOAD);
+            tex1v[i] = GS_SETREG_TEX1(1, 0, 1, 1, 0, 0, 0);          /* bilinear, sem mipmap */
+            page += NUV_PAGES * 8192;
+            continue;
+        }
         lv[0] = a0;
         tbw[0] = w / 64;
         if (w == 64) shared = a0;         /* 64x64: o nivel 0 ocupa os blocos 0 a 15 da propria pagina compartilhada */
@@ -640,6 +683,7 @@ int plat_tex_init(void)
             tbw[k] = 2;     /* PSMT8 pede largura de buffer par */
         }
         vclut = shared + PAL_BLOCK * 256;
+        if (!nuv_pal) nuv_pal = shared + HERO_PAL_BLOCK * 256;
         /* CSM1: as entradas 8-15 e 16-23 de cada grupo de 32 trocam de lugar */
         for (k = 0; k < 256; k++) clut[(k & ~0x18) | ((k & 0x08) << 1) | ((k & 0x10) >> 1)] = t->pal[k];
         FlushCache(0);
@@ -652,12 +696,12 @@ int plat_tex_init(void)
         /* TCC=0 (so RGB; folhagem: TCC=1, usa o alfa da paleta para o recorte), TFX=0 (modula a cor do vertice);
            CLD=1 carrega a paleta junto */
         tex0v[i] = GS_SETREG_TEX0(lv[0] / 256, tbw[0], GS_PSM_T8, ilog2(w), ilog2(w),
-                                  ((i >= TX_LEAVES && i <= TX_TREEIMP) || i == TX_NORDICO || i == TX_ESTRADA || i == TX_LAPIDE) ? 1 : 0, 0,
+                                  ((i >= TX_LEAVES && i <= TX_TREEIMP) || i == TX_NORDICO || i == TX_ESTRADA || i == TX_LAPIDE || i == TX_TRIGO || i == TX_CONJ) ? 1 : 0, 0,
                                   vclut / 256, GS_PSM_CT32, 0, 0, GS_CLUT_STOREMODE_LOAD);
         mipv[i] = GS_SETREG_MIPTBP1(lv[1] / 256, tbw[1], lv[2] / 256, tbw[2], lv[3] / 256, tbw[3]);
         /* +0,25 nivel no chao (visto de lado ele encolhe mais do que a distancia diz).
            MXL=3, MMAG=bilinear, MMIN=bilinear no mipmap mais proximo */
-#if defined(LDN_NOMIP) || defined(LDN_OLDVU)
+#ifdef LDN_NOMIP
         tex1v[i] = GS_SETREG_TEX1(0, 0, 1, 1, 0, 0, 0);
 #else
         tex1v[i] = GS_SETREG_TEX1(0, 3, 1, 4, 0, 0, lod_k(t->density, t->density < 60.0f ? 0.25f : 0.0f));
@@ -698,6 +742,9 @@ int plat_tex_init(void)
         tex1v[TX_HAIR] = GS_SETREG_TEX1(0, 3, 1, 4, 0, 0, lod_k(520.0f, -0.35f));
         tex0v[TX_HAIRFAR] = tex0v[TX_NPCFAR] | ((u64)1 << 34); mipv[TX_HAIRFAR] = mipv[TX_NPCFAR];
         tex1v[TX_HAIRFAR] = GS_SETREG_TEX1(0, 2, 1, 4, 0, 0, lod_k(260.0f, -0.35f));
+        /* mapa: so o nivel 0, bilinear */
+        tex0v[TX_CARTA] = tex0v[TX_NPC]; mipv[TX_CARTA] = mipv[TX_NPC];
+        tex1v[TX_CARTA] = GS_SETREG_TEX1(1, 0, 1, 1, 0, 0, 0);
         }
         npc_on = 1;            /* (LDN_NPCCOR: versao de teste com moradores so de cor, sem trocar textura no meio do quadro) */
 #endif
@@ -748,37 +795,60 @@ static u64 fbits(float f)
     return c.u;
 }
 
-/* triangulo com textura misturado ao fundo (nuvens): cor fixa, opacidade = textura * v->r / 128 */
-void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex)
+/* nuvens (r_clouds): uma tira ja na tela, com a folha TX_CLOUDS misturada ao fundo e a neblina do GS. Nao olha nem grava a profundidade: as serras
+   do horizonte vem depois e ficam na frente */
+void plat_ceu_tira(const CeuV *v, int n)
 {
-    const SV *v[3];
     u64 *p, *p0;
-    int k, nq;
-    float ou, ov;
-    if (tex <= 0 || tex >= TX_COUNT || !tex0v[tex] || !queue_room()) return;
-    v[0] = a; v[1] = b; v[2] = c;
-    ou = floorf(fminf(a->u, fminf(b->u, c->u))); ov = floorf(fminf(a->v, fminf(b->v, c->v)));
-    nq = 1 + 9 + 4;
+    int k, nq = 6 + n * 3 + 2;
+    if (!tex0v[TX_CLOUDS] || n < 3 || !queue_room()) return;
     p = p0 = gsKit_heap_alloc(gs, nq, nq * 16, GIF_AD);
     if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(nq); *p++ = GIF_AD; }
-    *p++ = tex0v[tex]; *p++ = GS_TEX0_1;
-    *p++ = tex1v[tex]; *p++ = GS_TEX1_1;
-    *p++ = mipv[tex]; *p++ = GS_MIPTBP1_1;
+    *p++ = tex0v[TX_CLOUDS]; *p++ = GS_TEX0_1;
+    *p++ = tex1v[TX_CLOUDS]; *p++ = GS_TEX1_1;
     *p++ = GS_SETREG_ALPHA(0, 1, 0, 1, 0); *p++ = GS_ALPHA_1;     /* (Cs - Cd) * As + Cd */
-    cur_tex = tex;
-    *p++ = GS_SETREG_PRIM(GS_PRIM_PRIM_TRIANGLE, 1, 1, 0, 1, 0, 0, 0, 0);
-    *p++ = GS_PRIM;
-    for (k = 0; k < 3; k++) {
-        float q = v[k]->q > 1e-5f ? v[k]->q : 1e-5f;
-        *p++ = GS_SETREG_RGBAQ(v[k]->g, v[k]->g, v[k]->b, v[k]->r, 0) | (fbits(q) << 32);
+    *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, 1); *p++ = GS_ZBUF_1;
+    *p++ = GS_SETREG_TEST(0, 0, 0, 0, 0, 0, 1, 1); *p++ = GS_TEST_1;      /* sem recorte: a beirada some aos poucos */
+    *p++ = GS_SETREG_PRIM(GS_PRIM_PRIM_TRISTRIP, 1, 1, 1, 1, 0, 0, 0, 0); *p++ = GS_PRIM;
+    for (k = 0; k < n; k++) {
+        float q = v[k].q > 1e-5f ? v[k].q : 1e-5f;
+        *p++ = GS_SETREG_RGBAQ(0x80, 0x80, 0x80, v[k].a, 0) | (fbits(q) << 32);
         *p++ = GS_RGBAQ;
-        *p++ = fbits((v[k]->u - ou) * q) | (fbits((v[k]->v - ov) * q) << 32);
+        *p++ = fbits(v[k].u * q) | (fbits(v[k].v * q) << 32);
         *p++ = GS_ST;
-        *p++ = GS_SETREG_XYZ2((int)(v[k]->x * 16.0f) + gs->OffsetX, (int)(v[k]->y * 16.0f) + gs->OffsetY, zq(v[k]->q));
-        *p++ = GS_XYZ2;
+        *p++ = GS_SETREG_XYZF2((int)(v[k].x * 16.0f) + gs->OffsetX, (int)(v[k].y * 16.0f) + gs->OffsetY, 0, v[k].f);
+        *p++ = GS_XYZF2;
     }
+    *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, 0); *p++ = GS_ZBUF_1;
+    *p++ = GS_SETREG_TEST(gs->Test->ATE, gs->Test->ATST, gs->Test->AREF, gs->Test->AFAIL, gs->Test->DATE, gs->Test->DATM, gs->Test->ZTE, gs->Test->ZTST);
+    *p++ = GS_TEST_1;
     ad_close(p0, p, nq);
+    cur_tex = -1;
     count_prim();
+}
+
+int plat_ceu_folha(const unsigned char *idx, int linhas)
+{
+    if (nuv_img == idx || !tex0v[TX_CLOUDS] || !queue_room()) return 0;
+    nuv_img = idx;
+    gsKit_texture_send_inline(gs, (u32 *)idx, 256, linhas, nuv_vram, GS_PSM_T8, 4, GS_CLUT_TEXTURE);
+    tex0v[TX_CLOUDS] = GS_SETREG_TEX0(nuv_vram / 256, 4, GS_PSM_T8, 8, linhas > 128 ? 8 : 7, 1, 0, nuv_pal / 256, GS_PSM_CT32, 0, 0, GS_CLUT_STOREMODE_LOAD);
+    cur_tex = -1;
+    return 1;
+}
+
+/* a paleta delas muda com a hora: 1 KB, na ordem da fila (vale para as tiras que vem depois) */
+void plat_ceu_paleta(const unsigned int *pal)
+{
+    static u32 clut[2][256] __attribute__((aligned(64)));
+    static int vez;
+    u32 *c = clut[vez ^= 1];
+    int k;
+    if (!nuv_pal || !queue_room()) return;
+    for (k = 0; k < 256; k++) c[(k & ~0x18) | ((k & 0x08) << 1) | ((k & 0x10) >> 1)] = pal[k];
+    FlushCache(0);
+    gsKit_texture_send_inline(gs, c, 16, 16, nuv_pal, GS_PSM_CT32, 1, GS_CLUT_PALLETE);
+    cur_tex = -1;
 }
 
 void plat_tri_tex(const SV *a, const SV *b, const SV *c, int tex)
@@ -852,6 +922,7 @@ static void fx_flush(void)
     u64 *p, *p0;
     int i, nq, pass = -1;
     if (nspr == 0) return;
+    cabe(6 + 6 * nspr);
     if (!tex0v[TX_FX] || !queue_room()) { nspr = 0; return; }
     qsort(spr, (size_t)nspr, sizeof(Spr), spr_cmp);
     nq = 5 + 6 * nspr;            /* 5 de preparo; cada particula: ALPHA ou PRIM + cor + 2 x (UV, XYZ2) */
@@ -963,8 +1034,8 @@ static void flm_flush(void)
 
 /* arvores de longe: sprites do atlas de impostores, com recorte (teste de alfa), neblina e Z gravado.
    Ordenadas so pelo nivel de mipmap (o Z resolve o resto); vao antes das particulas */
-#define MAX_TSPR 800
-typedef struct { short x0, y0, x1, y1; int z; unsigned char cell, shade, f, mip; } TSpr;
+#define MAX_TSPR 1100
+typedef struct { short x0, y0, x1, y1; int z; unsigned char cell, shade, f, mip; } TSpr;      /* mip: bit 0 nivel, bit 1 folha dos conjuntos */
 static TSpr tspr[MAX_TSPR];
 static int ntspr;
 
@@ -980,49 +1051,52 @@ void plat_tree_sprite(float sx, float sy, float hw, float hh, float q, int cell,
     t->y0 = (short)clampi((int)((sy - hh) * 16.0f), -8000, 15000);
     t->y1 = (short)clampi((int)((sy + hh) * 16.0f), -8000, 15000);
     t->z = zq(q);
-    t->cell = (unsigned char)(cell & 3);
+    t->cell = (unsigned char)cell;
     t->shade = (unsigned char)clampi(shade, 0, 255);
     t->f = (unsigned char)clampi((int)(255.0f * (1.0f - fog)), 0, 255);
-    t->mip = (unsigned char)(mip > 0);
+    t->mip = (unsigned char)((mip > 0) | ((cell & 4) ? 2 : 0));
 }
 
 static void tspr_flush(void)
 {
     u64 *p, *p0;
-    int i, nq, band, nb = 0, cnt[2] = { 0, 0 };
+    int i, nq, band, nb = 0, cnt[4] = { 0, 0, 0, 0 };
     if (ntspr == 0) return;
-    if (!tex0v[TX_TREEIMP] || !queue_room()) { ntspr = 0; return; }
+    cabe(19 + 5 * ntspr);
+    if (!tex0v[TX_TREEIMP] || !tex0v[TX_CONJ] || !queue_room()) { ntspr = 0; return; }
     for (i = 0; i < ntspr; i++) cnt[tspr[i].mip]++;
-    nb = (cnt[0] > 0) + (cnt[1] > 0);
-    nq = 4 + 2 * nb + 5 * ntspr;
+    for (i = 0; i < 4; i++) nb += cnt[i] > 0;
+    nq = 2 + 4 * nb + 5 * ntspr;
     p = p0 = gsKit_heap_alloc(gs, nq, nq * 16, GIF_AD);
     if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(nq); *p++ = GIF_AD; }
     *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, 0);       /* testa e grava a profundidade */
     *p++ = GS_ZBUF_1;
-    *p++ = tex0v[TX_TREEIMP];
-    *p++ = GS_TEX0_1;
-    *p++ = mipv[TX_TREEIMP];
-    *p++ = GS_MIPTBP1_1;
     *p++ = GS_SETREG_CLAMP(GS_CMODE_CLAMP, GS_CMODE_CLAMP, 0, 0, 0, 0);
     *p++ = GS_CLAMP_1;
-    for (band = 0; band < 2; band++) {
+    for (band = 0; band < 4; band++) {
         if (!cnt[band]) continue;
+        *p++ = tex0v[band & 2 ? TX_CONJ : TX_TREEIMP];
+        *p++ = GS_TEX0_1;
+        *p++ = mipv[band & 2 ? TX_CONJ : TX_TREEIMP];
+        *p++ = GS_MIPTBP1_1;
         /* LOD fixo: nivel 0 (perto) ou 1 (longe), filtro bilinear */
-        *p++ = GS_SETREG_TEX1(1, 3, 1, 4, 0, 0, band * 16);
+        *p++ = GS_SETREG_TEX1(1, 3, 1, 4, 0, 0, (band & 1) * 16);
         *p++ = GS_TEX1_1;
         *p++ = GS_SETREG_PRIM(GS_PRIM_PRIM_SPRITE, 0, 1, 1, 0, 0, 1, 0, 0);   /* textura, neblina, UV */
         *p++ = GS_PRIM;
         for (i = 0; i < ntspr; i++) {
             const TSpr *t = &tspr[i];
-            int u0 = (t->cell & 1) * 64, v0 = (t->cell >> 1) * 64;
+            int cj = t->cell & 4, u0 = cj ? 0 : (t->cell & 1) * 64, v0 = (cj ? t->cell & 1 : t->cell >> 1 & 1) * 64, u1 = u0 + (cj ? 127 : 63);
             if (t->mip != band) continue;
+            u0++;
+            if (t->cell & 8) { int w = u0; u0 = u1; u1 = w; }               /* espelhado */
             *p++ = GS_SETREG_RGBAQ(t->shade, t->shade, t->shade, 0x80, fbits(1.0f));
             *p++ = GS_RGBAQ;
-            *p++ = GS_SETREG_UV((u0 + 1) * 16, (v0 + 1) * 16);
+            *p++ = GS_SETREG_UV(u0 * 16, (v0 + 1) * 16);
             *p++ = GS_UV;
             *p++ = GS_SETREG_XYZF2(t->x0 + gs->OffsetX, t->y0 + gs->OffsetY, t->z, t->f);
             *p++ = GS_XYZF2;
-            *p++ = GS_SETREG_UV((u0 + 63) * 16, (v0 + 63) * 16);
+            *p++ = GS_SETREG_UV(u1 * 16, (v0 + 63) * 16);
             *p++ = GS_UV;
             *p++ = GS_SETREG_XYZF2(t->x1 + gs->OffsetX, t->y1 + gs->OffsetY, t->z, t->f);
             *p++ = GS_XYZF2;
@@ -1069,7 +1143,8 @@ void plat_refl_tri(const SV *a, const SV *b, const SV *c, int tex)
     for (k = 0; k < 3; k++) {
         RflV *d = &rfl[nrfl * 3 + k];
         d->x = v[k]->x; d->y = v[k]->y; d->q = v[k]->q; d->u = v[k]->u; d->v = v[k]->v;
-        d->r = v[k]->g; d->g = v[k]->g; d->b = v[k]->b; d->a = v[k]->r;
+        d->r = d->g = v[k]->g; d->b = v[k]->b;
+        d->a = v[k]->r;
     }
     rfl_tex[nrfl++] = (unsigned char)tex;
 }
@@ -1079,6 +1154,7 @@ static void rfl_flush(void)
     u64 *p, *p0;
     int i, k, nq;
     if (nrfl == 0) return;
+    cabe(7 + nrfl * 10);
     if (!tex0v[TX_CLOUDS] || !queue_room()) { nrfl = 0; return; }
     nq = 6 + nrfl * 10;          /* 6 de preparo (ZBUF, TEX0, TEX1, MIPTBP1, CLAMP, ALPHA); cada triangulo 10 */
     p = p0 = gsKit_heap_alloc(gs, nq, nq * 16, GIF_AD);
@@ -1122,6 +1198,7 @@ static void shd_flush(void)
     u64 *p, *p0;
     int i, k, nq;
     if (nshd == 0) return;
+    cabe(6 + nshd * 10);
     if (!tex0v[TX_FX] || !queue_room()) { nshd = 0; return; }
     nq = 5 + nshd * 10;
     p = p0 = gsKit_heap_alloc(gs, nq, nq * 16, GIF_AD);
@@ -1194,11 +1271,6 @@ void plat_ui_rect(int camada, const UiV *a, const UiV *b)
     uicam[nui++] = (unsigned char)(camada | 0x80);
 }
 
-#if defined(LDN_SERIAL) || defined(LDN_SINGLEBUF)
-#define UI_ZMSK 1
-#else
-#define UI_ZMSK 0        /* em paralelo a cena da VU1 vem depois: o Z maximo segura o lugar do HUD */
-#endif
 
 /* imagem (ate a linha usada) e paletas para a vaga; as paletas ficam no comeco da pagina compartilhada (os blocos 28 a 31 sao do heroi) */
 static void ui_send(int letras, int linhas)
@@ -1231,10 +1303,11 @@ static void ui_flush(void)
     GSQUEUE *q = gs->CurQueue;
     if (!nui) return;
     if (!ui_vram) { nui = 0; return; }
-    if ((u32)q->pool_cur + 98304 >= (u32)q->pool_max[q->dbuf]) { queue_exec(); q = gs->CurQueue; }
+    for (i = k = 0; i < nui; i++) k += (uicam[i] & 0x80) ? 7 : 14;
+    cabe(k < 18000 ? k + 400 : 18400);
     p = p0 = gsKit_heap_alloc(gs, 5, 5 * 16, GIF_AD);
     if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(5); *p++ = GIF_AD; }
-    *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, UI_ZMSK); *p++ = GS_ZBUF_1;
+    *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, 1); *p++ = GS_ZBUF_1;
     *p++ = GS_SETREG_TEST(0, 0, 0, 0, 0, 0, 1, 1); *p++ = GS_TEST_1;            /* sem teste de alfa; profundidade sempre passa */
     *p++ = GS_SETREG_ALPHA(0, 1, 0, 1, 0); *p++ = GS_ALPHA_1;                   /* (Cs - Cd) * As + Cd */
     *p++ = GS_SETREG_TEX1(1, 0, 1, 1, 0, 0, 0); *p++ = GS_TEX1_1;               /* bilinear, sem mipmap */
@@ -1292,62 +1365,60 @@ void plat_rect(float x, float y, float w, float h, unsigned char r, unsigned cha
     count_prim();
 }
 
+/* ---------- trabalho de fundo ---------- */
+void (*plat_fundo)(void);
+#define FUNDO_RESTO 6.4f      /* ms antes do vsync da troca: a fila dos efeitos e do HUD no GS e a sobra para uma tarefa que demore mais que o costume */
+float plat_sobra(void)
+{
+    float t, vs = gs->Mode == GS_MODE_PAL ? 20.0f : 16.683f, fim = 2.0f * vs - FUNDO_RESTO;
+    vu1_frame_push(0);                                                            /* o fim da cena segue assim que couber */
+    t = (float)(read_count() - frame_start) / 294912.0f;
+    while (t > fim + FUNDO_RESTO - 1.4f) fim += vs;                               /* este vsync ja era: a tela so troca no outro, e ate la ha tempo */
+    t = fim - t;
+    if (t < 1.5f && vu1_frame_busy()) t = 1.5f;          /* a VU1 ainda desenha: esperar por ela ou trabalhar da no mesmo */
+    return t;
+}
+float plat_custo(unsigned int t0, float nominal) { (void)nominal; return (float)(read_count() - t0) / 294912.0f; }
+
 void plat_end(void)
 {
-#if defined(LDN_SERIAL) || defined(LDN_SINGLEBUF)
-    /* modo antigo (teste): tudo em serie */
     unsigned int now, t0;
+    int travas = vu1_hang_count + plat_gpu_resets;
     plat_where = 5;
-    queue_exec();
-    prims = 0;
-    plat_where = 6;
-    dma_wait();
-    now = read_count();
-    work_ms = work_ms * 0.9f + 0.1f * ((float)(now - frame_start) / 294912.0f);
-    t0 = now;
-    plat_where = 7;
+    if (!cena_foi) {                 /* em serie (ou sem cena): primeiro o fundo e os triangulos do EE, e so entao a VU1 */
+        queue_exec();
+        prims = 0;
+        cena_foi = 1;
+    }
     vu1_frame_kick();
-    plat_where = 8;
-    vu1_frame_wait();
-    plat_where = 9;
-    /* reflexos, sombras, arvores de longe e particulas por cima da cena (a VU1 ja desenhou). Mesmo sem nenhum deles vai uma fila
-       curta: o FINISH dela diz que o GS acabou o quadro inteiro, e so entao ele pode aparecer */
+    /* reflexos, sombras, arvores de longe e particulas por cima da cena, e o HUD e os menus por cima de tudo: a fila fica pronta agora e vai
+       quando a VU1 acabar. Mesmo sem nenhum deles vai uma fila curta: o FINISH dela diz que o GS acabou o quadro inteiro, e so entao ele pode
+       aparecer */
+    plat_where = 6;
     rfl_flush();
     shd_flush();
     tspr_flush();
     flm_flush();
     fx_flush();
     fx_end();
-    ui_flush();                    /* HUD e menus por cima de tudo */
+    ui_flush();
+    vu1_frame_push(0);
+    now = t0 = read_count();
+    work_ms = work_ms * 0.9f + 0.1f * ((float)(now - frame_start) / 294912.0f);
+    plat_where = 7;
+    if (plat_fundo) plat_fundo();
+    plat_where = 8;
+    vu1_frame_wait();
+    plat_where = 9;
     queue_exec();
     queue_wait();
     now = read_count();
     wait_ms = wait_ms * 0.9f + 0.1f * ((float)(now - t0) / 294912.0f);
+    total_ms = total_ms * 0.9f + 0.1f * ((float)(now - frame_start) / 294912.0f);
+    if (vu1_hang_count + plat_gpu_resets != travas) vu1_junto = 0;      /* travou: dali em diante em serie, como era antes */
     plat_where = 10;
     flip_screen(vs_count);
     wd_frames++;
-#else
-
-    /* Quadro em paralelo: o EE ja montou este quadro inteiro; a VU1/GS pode ainda estar
-       desenhando o anterior. Espera ele acabar, mostra, e manda este para a VU1/GS
-       desenhar enquanto o EE ja calcula o proximo. */
-    unsigned int now = read_count(), t0;
-    work_ms = work_ms * 0.9f + 0.1f * ((float)(now - frame_start) / 294912.0f);
-    t0 = now;
-    if (!flipped_early) {
-        vu1_frame_wait();
-        now = read_count();
-        wait_ms = wait_ms * 0.9f + 0.1f * ((float)(now - t0) / 294912.0f);
-        flip_screen(now - t0 > 29491u ? vs_count : vs_count - 1);      /* se nao esperou, ja estava pronto antes */
-    }
-    flipped_early = 0;
-    if (nspr || nshd || nrfl || ntspr || nflm) { rfl_flush(); shd_flush(); tspr_flush(); flm_flush(); fx_flush(); fx_end(); }
-    ui_flush();
-    queue_exec();                  /* fundo, triangulos do EE e HUD deste quadro */
-    prims = 0;
-    dma_wait();
-    vu1_frame_kick();              /* cena 3D deste quadro (o Z-buffer ordena) */
-#endif
     queue_ms = queue_ms * 0.9f + 0.1f * queue_acc;
     queue_acc = 0.0f;
     now = read_count();
@@ -1362,6 +1433,7 @@ void plat_end(void)
     frame_start = now;
 }
 
+float plat_total_ms(void) { return total_ms; }
 float plat_wait_ms(void) { return wait_ms; }
 unsigned int plat_cycles(void) { return read_count(); }
 

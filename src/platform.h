@@ -38,6 +38,8 @@ void plat_tex_set(int tex, const void *image);   /* image = const TexImage * */
 /* roupa de morador: a imagem que os lotes TX_NPC (perto) ou TX_NPCFAR (longe) desenhados daqui em diante vao usar.
    No PS2 ela vai para a memoria de video no meio do quadro, na ordem do desenho (nada se ja estiver la) */
 void plat_outfit_npc(const void *image, int far_);
+/* o mesmo com um pedaco do mapa (carta_tex, carta_data.h), para as malhas TX_CARTA desenhadas daqui em diante */
+void plat_carta_tex(const void *image);
 /* antes (1) e depois (0) das malhas de cabelo e barba da VU1: com 1, o ponto quase transparente mistura com o que ja esta na tela e nao
    grava a profundidade, entao as pontas dos fios saem macias */
 void plat_hair_state(int on);
@@ -58,10 +60,14 @@ void plat_rect(float x, float y, float w, float h, unsigned char r, unsigned cha
 #define FX_SMOKE 1
 #define FX_GLOW 2
 #define FX_BLOOD 3
-/* nuvens: textura misturada ao fundo; v->r = opacidade (0..128), v->g = brilho, v->b = brilho do azul */
-void plat_tri_tex_blend(const SV *a, const SV *b, const SV *c, int tex);
-/* reflexo na agua: como plat_tri_tex_blend (r = opacidade, cor = g,g,b; tex 0 = sem textura), mas fica para
-   depois da VU1 (a agua e desenhada por ela) e testa a profundidade sem gravar */
+/* nuvens: tiras de triangulos ja na tela com a folha TX_CLOUDS. a: opacidade (0 a 128), f: neblina (255 = sem). Nao gravam a profundidade */
+typedef struct { float x, y, q, u, v; unsigned char a, f; } CeuV;
+void plat_ceu_tira(const CeuV *v, int n);
+void plat_ceu_paleta(const unsigned int *pal);     /* as 256 cores da folha (RGBA, A ate 0x80); vale para o que for desenhado depois */
+/* troca a imagem de TX_CLOUDS: 256 x linhas (192: o ceu; 128: o tapete do mapa, que repete). So envia quando muda; depois dela, a paleta */
+int plat_ceu_folha(const unsigned char *idx, int linhas);
+/* reflexo na agua: misturado ao fundo (r = opacidade 0 a 128, cor = g,g,b; tex 0 = sem textura); fica para depois da VU1 (a agua e desenhada
+   por ela) e testa a profundidade sem gravar */
 void plat_refl_tri(const SV *a, const SV *b, const SV *c, int tex);
 /* sombra no chao: triangulo ja projetado (u, v no atlas de particulas), escurece o fundo com alfa */
 void plat_shadow_tri(const SV *a, const SV *b, const SV *c, unsigned char alpha);
@@ -71,9 +77,7 @@ void plat_sprite(float sx, float sy, float q, float half, int cell,
    neste desenho; centro e meias medidas em pixels, flip = espelhada, a = 0..128. Testa a profundidade sem gravar; antes das particulas */
 void plat_flame_img(const unsigned char *const quadros[4]);
 void plat_flame(float sx, float sy, float hw, float hh, float q, int tile, int flip, int a);
-/* arvore de longe (impostor do atlas TX_TREEIMP): retangulo na tela (centro e meias medidas em pixels),
-   q da profundidade, quadro 0..3, cor neutra (tex_imp_shade), neblina 0..1 e nivel de mipmap (0 ou 1).
-   Grava o Z e recorta pelo alfa; desenhada no fim do quadro, antes das particulas */
+/* arvore ou conjunto de arvores de longe: cell 0 a 3 = quadro de TX_TREEIMP, 4 ou 5 = metade de cima ou de baixo de TX_CONJ; + 8 = espelhado */
 void plat_tree_sprite(float sx, float sy, float hw, float hh, float q, int cell, int shade, float fog, int mip);
 /* ---------- desenho 2D: HUD e menus (usar as funcoes de ui.h) ----------
    Vai para o fim do quadro, por cima de tudo, com transparencia. A ordem e: formas de cor; icones; letras e mascaras; formas do topo. Dentro
@@ -82,12 +86,17 @@ enum { UI_FORMA, UI_ICONE, UI_CINZA, UI_LETRA, UI_MASC, UI_TOPO };
 typedef struct { float x, y, u, v; unsigned char r, g, b, a; } UiV;
 void plat_ui_quad(int camada, const UiV *v);                      /* 4 vertices em tira: a cor varia entre eles */
 void plat_ui_rect(int camada, const UiV *a, const UiV *b);        /* cantos opostos; uma cor so (a do primeiro) */
+/* o que o EE desenhou ate aqui (o fundo da tela: cor, ceu, nuvens) ja pode ir para o GS, e dali em diante a VU1 desenha enquanto o EE ainda monta o
+   resto da cena. O que o EE desenhar depois fica para quando ela acabar */
+void plat_cena(void);
+int plat_gs_livre(void);             /* o fundo ja foi e o GS acabou: o GIF e da VU1 */
 void plat_end(void);
 /* tempo do ultimo quadro em segundos */
 float plat_dt(void);
 /* tempo de processamento do ultimo quadro, sem a espera do vsync (ms) */
 float plat_work_ms(void);
 float plat_wait_ms(void);
+float plat_total_ms(void);           /* do comeco do quadro ate o GS acabar: tem que caber em 33 ms */
 float plat_free_mb(void);
 unsigned int plat_cycles(void);
 /* diagnostico de travamento: etapa atual do quadro (plat_where) e do jogo (plat_where_game). Um vigia
@@ -108,9 +117,11 @@ extern int plat_gpu_resets;
 int plat_tex_ok(void);
 float plat_queue_ms(void);          /* espera da fila do GS no meio do quadro (triangulos do EE) */              /* 0 = faltou memoria de video para as texturas */  /* contador de ciclos do EE (294,912 MHz) */
 
-/* quadro em serie (testado no PS2); -DLDN_PIPELINE liga o EE e a VU1 em paralelo */
-#ifndef LDN_PIPELINE
-#define LDN_SINGLEBUF
-#endif     /* memoria livre (maior bloco), em MB */     /* tempo esperando a VU1/GS terminar o quadro anterior */
+/* trabalho que pode esperar (malhas novas, terreno que vai entrar na janela): plat_end chama plat_fundo enquanto a VU1 desenha o quadro.
+   Dentro dele, plat_sobra = ms que ainda cabem antes da hora de trocar a tela, e plat_custo = ms gastos desde t0 (plat_cycles). No PC o
+   tempo e de mentira: cada tarefa gasta o seu custo nominal, para os testes darem sempre no mesmo */
+extern void (*plat_fundo)(void);
+float plat_sobra(void);
+float plat_custo(unsigned int t0, float nominal);
 
 #endif
