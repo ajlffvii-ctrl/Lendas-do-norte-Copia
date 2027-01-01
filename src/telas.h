@@ -801,17 +801,48 @@ static void draw_pause(void)
 #include "carta.h"
 
 /* ---------- conversa ---------- */
+/* texto direto sobre a imagem, com contorno escuro para ler em qualquer fundo */
+static void texto_sombra(float x, float y, float corpo, const char *s, Cor c)
+{
+    static const signed char d[8][2] = { { -2, 0 }, { 2, 0 }, { 0, -2 }, { 0, 2 }, { -2, -2 }, { 2, -2 }, { -2, 2 }, { 2, 3 } };
+    Cor sombra = cor(4, 6, 9, 190);
+    int i;
+    for (i = 0; i < 8; i++) ui_texto(x + (float)d[i][0], y + (float)d[i][1], corpo, s, sombra, 0, 0.02f);
+    ui_texto(x, y, corpo, s, c, 0, 0.02f);
+}
+
 static void draw_dialog(void)
 {
     static const char *const pd[] = { "X", "CONTINUAR", 0 };
-    ui_modo(suave(dlg_blend * 2.0f), 0, 0);
-    ui_grad(0, 620, 1280, 90, cor(7, 9, 13, 0), cor(7, 9, 13, 0), cor(7, 9, 13, 200), cor(7, 9, 13, 200));
-    ui_grad(0, 710, 1280, 186, cor(7, 9, 13, 200), cor(7, 9, 13, 200), cor(7, 9, 13, 238), cor(7, 9, 13, 238));
-    ui_texto(150, 690, 27, dlg_who >= 0 ? vil[dlg_who].name : "BJORN", UC_OURO, 0, 0.18f);
-    ui_fio(150, 716, 980, cor_a(UC_TINTA, 0.5f), 0.0f, 0.4f);
-    ui_losango(150, 716, 5, UC_OURO2);
-    ui_paragrafo(150, 752, 980, 30, 38, dlg_lines[dlg_i], UC_TINTA, 0.02f, -1);
-    ui_ajuda(1130, 852, 1, pd);
+    static const char *const pe[] = { "X", "RESPONDER", 0 };
+    int escolhendo = dlg_escolhendo();
+    float alfa = suave(dlg_blend * 2.0f);
+    float janela = 1.0f - suave((dlg_choice_blend - 0.05f) / 0.40f);
+    float ck = suave((dlg_choice_blend - 0.45f) / 0.45f);   /* texto entra depois que a janela saiu */
+    if (janela > 0.0f) {
+        /* fala comum: janela embaixo, como sempre; some conforme a camera vai para o heroi */
+        ui_modo(alfa * janela, 0, 0);
+        ui_grad(0, 620, 1280, 90, cor(7, 9, 13, 0), cor(7, 9, 13, 0), cor(7, 9, 13, 200), cor(7, 9, 13, 200));
+        ui_grad(0, 710, 1280, 186, cor(7, 9, 13, 200), cor(7, 9, 13, 200), cor(7, 9, 13, 238), cor(7, 9, 13, 238));
+        ui_texto(150, 690, 27, dlg_who >= 0 ? vil[dlg_who].name : "BJORN", UC_OURO, 0, 0.18f);
+        ui_fio(150, 716, 980, cor_a(UC_TINTA, 0.5f), 0.0f, 0.4f);
+        ui_losango(150, 716, 5, UC_OURO2);
+        ui_paragrafo(150, 752, 980, 30, 38, dlg_lines[dlg_i], UC_TINTA, 0.02f, -1);
+    }
+    if (escolhendo && ck > 0.0f) {
+        /* respondendo: sem janela nem faixas, so a pergunta acima das respostas */
+        int i;
+        ui_modo(alfa * ck, 0, 0);
+        texto_sombra(150, 604, 34, dlg_lines[dlg_i], UC_OURO);
+        for (i = 0; i < dlg_opt_n; i++) {
+            float y = 664.0f + 50.0f * (float)i;
+            int sel = i == dlg_opt_sel;
+            if (sel) ui_losango(178, y, 6, UC_OURO2);
+            texto_sombra(202, y, sel ? 31 : 29, dlg_opts[i], sel ? UC_BRANCO : C_MEIA);
+        }
+    }
+    ui_modo(alfa, 0, 0);
+    ui_ajuda(1130, 852, 1, escolhendo ? pe : pd);
     ui_modo(1, 0, 0);
 }
 
@@ -847,7 +878,7 @@ static void draw_shop(void)
         if (ic >= 0) ui_icone_q(ic, x + 42, y, 46, tem ? 0.5f : 1.0f, tem);
         ui_texto(x + (ic >= 0 ? 80.0f : 22.0f), y, 28, w[i].name, c, 0, 0.04f);
         if (tem) ui_masc_q(UM_CERTO, 1188, y - 12, 26, 22, cor(159, 191, 138, 190), 0);
-        else { sprintf(b, "%d", w[i].price); ui_texto(1216, y, 28, b, pl.gold >= w[i].price ? UC_OURO : UC_FALTA, 2, 0.02f); }
+        else { sprintf(b, "%d", ware_price(&w[i])); ui_texto(1216, y, 28, b, pl.gold >= ware_price(&w[i]) ? UC_OURO : UC_FALTA, 2, 0.02f); }
     }
     ui_linha(x, 712, 600, cor_a(UC_TINTA, 0.4f), cor_a(UC_TINTA, 0.0f));
     if (shop_msg_t > 0.0f) ui_texto(x + 16, 748, 26, shop_msg, UC_OURO, 0, 0.03f);
@@ -919,8 +950,9 @@ static void draw_end(void)
     ui_modo(1, 0, 0);
 }
 /* cutscene de chegada: faixas de cinema e aviso para pular (sem dialogos).
-   No plano final as faixas se recolhem e o HUD entra suave, para a passagem
-   ao jogo ser continua, sem corte, com a camera ja no ombro do heroi. */
+   No plano final as faixas se recolhem, com a camera ja no ombro do heroi;
+   o HUD so entra se o jogo for comecar ali — com o interrogatorio do Torvald
+   pendente, a cena cai direto no dialogo e o HUD espera a liberacao. */
 static void draw_cut(void)
 {
     float k = suave((cut_t - 15.0f) / 2.5f);            /* faixas recolhendo */
@@ -933,5 +965,5 @@ static void draw_cut(void)
     if (cut_t < 16.0f)
         ui_texto(1240, 862, 22, "START: PULAR",
                  cor_a(cor(220, 214, 196, 200), 1.0f - suave((cut_t - 15.0f) / 1.0f)), 2, 0.10f);
-    if (cut_t >= 16.8f) draw_hud(suave((cut_t - 16.8f) / 1.2f));
+    if (cut_t >= 16.8f && !cap_barrando()) draw_hud(suave((cut_t - 16.8f) / 1.2f));
 }
