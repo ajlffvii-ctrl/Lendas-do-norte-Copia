@@ -318,7 +318,7 @@ static const Col iris_vals[N_IRIS] = {   /* azul, verde, castanho, cinza, mel, a
 };
 
 /* ---------- equipamentos ---------- */
-enum { EQ_ARMOR, EQ_CAPE, EQ_WEAPON, EQ_SHIELD, EQ_BOW, EQ_HOOD, EQ_NCAT };
+enum { EQ_ARMOR, EQ_CAPE, EQ_WEAPON, EQ_SHIELD, EQ_BOW, EQ_HOOD, EQ_QUEST, EQ_NCAT };   /* EQ_QUEST: item de missao, nao se equipa */
 /* capas desligadas por enquanto (itens, loja, menu e tecidos dos inimigos); -DLDN_CAPES liga de novo */
 #ifdef LDN_CAPES
 #define CAPES 1
@@ -350,6 +350,7 @@ enum { IT_TRAVEL, IT_LEATHER, IT_IRON, IT_STEEL,
        IT_SHIELD_WOOD, IT_SHIELD_IRON, IT_BOW_HUNT, IT_BOW_LONG,
        IT_HUNTER, IT_LINEN, IT_WOOL, IT_HOOD,
        IT_VESTIDO_AZUL, IT_VESTIDO_CAMPO,                    /* so da heroina (item_dela) */
+       IT_COURO,                                             /* couro da matilha: item de missao (estado em cap_couro/livre4[6], nao cabe no owned2) */
        N_ITEMS };      /* (a ordem vale para os jogos salvos: item novo so no fim; SaveData.owned2 ficou cheio) */
 
 static const Item items[N_ITEMS] = {
@@ -375,6 +376,7 @@ static const Item items[N_ITEMS] = {
     { "CAPUZ DE COURO", EQ_HOOD, 0, 0, {0, 0, 0}, 0, 0, 4, "Manto curto e duas fivelas. Serve com qualquer traje" },
     { "VESTIDO AZUL", EQ_ARMOR, HP_OF_P2, pal_natural, {0, 0, 0}, 0, 0, 14, "Corpete de cadarço sobre camisa de linho e saia franzida até o pé" },
     { "VESTIDO DE CAMPONESA", EQ_ARMOR, HP_OF_P2, pal_natural, {0, 0, 0}, 0, 0, 18, "Corpete roxo, avental de bolso, duas saias e botas de couro" },
+    { "COURO DA MATILHA", EQ_QUEST, 0, 0, {0, 0, 0}, 0, 0, 0, "Couro dos oito lobos e do lobo maior. Leve ao ferreiro Ulf" },
 };
 static int item_dela(int it) { return it == IT_VESTIDO_AZUL || it == IT_VESTIDO_CAMPO; }
 /* roupa (outfit.h) de cada item de vestir; OUTFIT_COUNT = de baixo; dai em diante os vestidos */
@@ -438,6 +440,7 @@ static int armor_def(void)
 }
 
 static int cap_benef;   /* beneficios do Capitulo 1 ja usados (definido com o estado da missao) */
+static int cap_couro;   /* couro da matilha: 0 = ainda nao, 1 = levando ao Ulf, 2 = armadura entregue */
 static float weapon_dmg(void) { return (equipped[EQ_WEAPON] >= 0 ? items[equipped[EQ_WEAPON]].dmg * (duas_maos() ? DUAS_DANO : 1.0f) : 0.45f) * ((cap_benef & 2) ? 1.1f : 1.0f); }
 static float weapon_speed(void) { return equipped[EQ_WEAPON] >= 0 ? items[equipped[EQ_WEAPON]].speed : 1.0f; }
 
@@ -462,7 +465,7 @@ static void give_item(int it)
     char buf[64];
     if (owned[it] || (items[it].cat == EQ_CAPE && !CAPES)) return;
     owned[it] = 1;
-    sprintf(buf, "Novo equipamento: %s", items[it].name);
+    sprintf(buf, items[it].cat == EQ_QUEST ? "Item de missão: %s" : "Novo equipamento: %s", items[it].name);
     msg_push(buf);
 }
 
@@ -1271,7 +1274,7 @@ void game_init(void)
 
     quest = 0;
     cap_origem = cap_espada = cap_intencao = -1;
-    cap_treino = cap_chefe = cap_benef = 0;
+    cap_treino = cap_chefe = cap_benef = cap_couro = 0; owned[IT_COURO] = 0;
     cap_barreira_tocou = 0; cap_barreira_aviso_t = 0.0f;
     state = ST_TITLE;
     gtime = 0.0f;
@@ -1433,15 +1436,27 @@ static void talk_npc(void)
         dlg_n = 1; dialog_start(0);
         break;
     case 2:
+        if (cap_couro == 1) {   /* ja pagou: so lembra do couro */
+            dlg_lines[0] = "O Ulf está esperando o couro na forja. Depois volta aqui.";
+            dlg_n = 1; dialog_start(0);
+            break;
+        }
+        if (cap_couro == 2) {   /* armadura pronta: agora sim o cemiterio (Capitulo 2) */
+            dlg_lines[0] = "A armadura serviu bem. Agora ouve: há algo pior que lobo rondando Pedrafria.";
+            dlg_lines[1] = "No cemitério de Valdrun, a nordeste, os mortos despertaram.";
+            dlg_lines[2] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
+            dlg_lines[3] = "Ele é muito mais forte que os outros e guarda o Amuleto de Valdrun. Traga-o a mim.";
+            dlg_n = 4; dialog_start(63);
+            break;
+        }
         dlg_lines[0] = "Oito lobos... e um com esse tamanho todo? Um bicho assim não desce pra perto de vila à toa.";
         dlg_lines[1] = cap_intencao == 0 ? "Disse que ficava se houvesse trabalho. Pois bem: trabalho não vai faltar. Bem-vindo a Pedrafria."
                      : cap_intencao == 1 ? "Até o inverno passar, você disse. Do jeito que as coisas andam, talvez o inverno te convença a ficar mais."
                      : "E então, viajante? Já sabe se fica? Não precisa responder agora.";
-        dlg_lines[2] = "Tome o pagamento: moedas, poções, armadura de couro e um capuz. Você ganhou seu lugar aqui.";
-        dlg_lines[3] = "Mas há algo pior. No cemitério de Valdrun, a nordeste, os mortos despertaram.";
-        dlg_lines[4] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
-        dlg_lines[5] = "Ele é muito mais forte que os outros e guarda o Amuleto de Valdrun. Traga-o a mim.";
-        dlg_n = 6; dialog_start(3);
+        dlg_lines[2] = "Tome o pagamento: moedas, poções e um capuz. Você ganhou seu lugar aqui.";
+        dlg_lines[3] = "O couro da matilha é seu. Leva pro Ulf, o ferreiro. Ele faz uma armadura pra você, por conta da vila.";
+        dlg_lines[4] = "Depois volta aqui. Preciso falar com você de outra coisa.";
+        dlg_n = 5; dialog_start(3);
         break;
     case 3:
         dlg_lines[0] = "O cemitério fica a nordeste. Saia pelo portão leste e siga a placa da estrada.";
@@ -1542,11 +1557,27 @@ static void dialog_finished(void)
         gain_xp(40);
         notice_show("TREINO COM TORVALD CONCLUÍDO");
         break;
-    case 3:
+    case 3:   /* Bjorn pagou e mandou o couro ao Ulf (a armadura vem dele, de graca) */
         pl.gold += 50; pl.potions += 2; pl.mpots += 1;
         msg_push("+50 ouro, +2 poções de cura, +1 de magia");
-        reward_item(IT_LEATHER, 120);
         give_item(IT_HOOD);
+        cap_couro = 1;
+        give_item(IT_COURO);
+        notice_show("LEVE O COURO AO FERREIRO ULF");
+        break;
+    case 64:   /* Ulf fez a armadura do couro da matilha */
+        cap_couro = 2;
+        owned[IT_COURO] = 0;
+        if (!owned[IT_LEATHER]) {
+            give_item(IT_LEATHER);
+            if (equipped[EQ_ARMOR] < 0 || items[equipped[EQ_ARMOR]].def < items[IT_LEATHER].def) equip_item(IT_LEATHER);
+        } else {   /* ja tinha comprado: devolve o valor da loja */
+            pl.gold += 220;
+            msg_push("+220 ouro (você já tem: ARMADURA DE COURO)");
+        }
+        notice_show("VOLTE E FALE COM BJORN");
+        break;
+    case 63:   /* Bjorn apresentou o cemiterio, depois da armadura */
         quest = 3;
         notice_show("NOVA MISSÃO: O AMULETO DE VALDRUN");
         break;
@@ -1577,7 +1608,7 @@ static const char *objective(void)
     case 1:
         if (cap_chefe == 1) return "Derrote o lobo maior";
         sprintf(buf, "Cace os lobos (%d/%d)", wolves_killed, CAP1_LOBOS); return buf;
-    case 2: return "Volte e fale com Bjorn";
+    case 2: return cap_couro == 1 ? "Leve o couro ao ferreiro Ulf" : "Volte e fale com Bjorn";
     case 3:
         if (boss_dead) return "Pegue o amuleto no baú";
         if (cem_st >= CS_TREMOR || cem_kills >= CEM_GRAVES) return "Derrote o Senhor Draugr";
@@ -1596,7 +1627,10 @@ static int objective_pos(float *x, float *z)
     case 0:
         if (cap_origem < 0) { *x = vil_px(5); *z = vil_pz(5); return 1; }   /* Torvald */
         *x = npc_x; *z = npc_z; return 1;
-    case 2: case 4: *x = npc_x; *z = npc_z; return 1;
+    case 2:
+        if (cap_couro == 1) { *x = vil_px(0); *z = vil_pz(0); return 1; }   /* Ulf */
+        *x = npc_x; *z = npc_z; return 1;
+    case 4: *x = npc_x; *z = npc_z; return 1;
     case 1:
         for (i = 0; i < n_en; i++)
             if (en[i].alive && (en[i].fl & EF_CAP1)) {
@@ -1688,7 +1722,7 @@ static const char *game_save(void)
     d.quest = quest; d.wolves_killed = wolves_killed; d.has_amulet = has_amulet; d.boss_dead = boss_dead;
     for (i = 0; i < NCHEST; i++) d.chest_opened[i] = chests[i].opened;
     for (i = 0; i < N_SQ; i++) { d.sq_state[i] = sq_state[i]; d.sq_count[i] = sq_count[i]; }
-    for (i = 0; i < N_ITEMS; i++) { if (i < V1_ITEMS) d.owned[i] = owned[i]; else d.owned2[i - V1_ITEMS] = owned[i]; }
+    for (i = 0; i < N_ITEMS && i < V1_ITEMS + 8; i++) { if (i < V1_ITEMS) d.owned[i] = owned[i]; else d.owned2[i - V1_ITEMS] = owned[i]; }   /* IT_COURO nao cabe: vai no livre4[6] */
     for (i = 0; i < V1_CATS; i++) d.equipped[i] = (signed char)equipped[i];
     d.hood_eq = (signed char)(equipped[EQ_HOOD] + 1);
     d.bow_eq = (signed char)equipped[EQ_BOW]; d.bow_mode = (signed char)pl.bow_mode; d.arrows = pl.arrows;
@@ -1700,7 +1734,7 @@ static const char *game_save(void)
     for (i = 0; i < NCAMP_CHEST; i++) if (camp_chests[i].opened) d.camp_bau |= 1u << i;
     d.destino_on = destino_on; d.destino_x = destino_x; d.destino_z = destino_z;
     d.livre4[0] = cap_origem + 1; d.livre4[1] = cap_espada + 1; d.livre4[2] = cap_intencao + 1;
-    d.livre4[3] = cap_treino; d.livre4[4] = cap_chefe; d.livre4[5] = cap_benef;
+    d.livre4[3] = cap_treino; d.livre4[4] = cap_chefe; d.livre4[5] = cap_benef; d.livre4[6] = cap_couro;
     d.sum = save_sum(&d, (int)sizeof(d));
     r = plat_save_write(&d, (int)sizeof(d));
     if (r > 0) { save_exists = 1; return 0; }
@@ -1778,6 +1812,8 @@ static int game_load(void)
     cap_treino = d.version >= 4 ? d.livre4[3] != 0 : 0;
     cap_chefe = d.version >= 4 && d.livre4[4] >= 0 && d.livre4[4] <= 2 ? d.livre4[4] : 0;
     cap_benef = d.version >= 4 ? d.livre4[5] & 3 : 0;
+    cap_couro = d.version >= 4 && d.livre4[6] >= 0 && d.livre4[6] <= 2 ? d.livre4[6] : 0;
+    if (quest >= 3) cap_couro = 2;   /* save de antes do couro: a armadura ja veio do Bjorn */
     if (quest > 0 && cap_origem < 0) {   /* save de antes do Capitulo 1: ja passou pelo guarda */
         cap_origem = 1; cap_espada = 1; cap_intencao = 2;
         if (quest == 1) wolves_killed = 0;   /* a cacada antiga era de 3 lobos a leste */
@@ -1792,7 +1828,8 @@ static int game_load(void)
         memset(d.owned2, 0, sizeof(d.owned2));
         d.owned2[IT_BOW_HUNT - V1_ITEMS] = 1; d.bow_eq = IT_BOW_HUNT; d.bow_mode = 0; d.arrows = 20; d.hood_eq = 0;
     }
-    for (i = 0; i < N_ITEMS; i++) owned[i] = i < V1_ITEMS ? d.owned[i] : d.owned2[i - V1_ITEMS];
+    for (i = 0; i < N_ITEMS && i < V1_ITEMS + 8; i++) owned[i] = i < V1_ITEMS ? d.owned[i] : d.owned2[i - V1_ITEMS];
+    owned[IT_COURO] = cap_couro == 1;
     for (i = 0; i < EQ_NCAT; i++) {
         int it = i < V1_CATS ? d.equipped[i] : i == EQ_BOW ? d.bow_eq : i == EQ_HOOD ? d.hood_eq - 1 : -1;
         equipped[i] = -1;
@@ -5359,6 +5396,17 @@ static void talk_villager(int i)
         dlg_n = 1;
         break;
     case 0:   /* Ulf */
+        if (quest == 2 && cap_couro == 1) {   /* o couro da matilha vira armadura, de graca */
+            dlg_lines[0] = "Então é você que matou a matilha. Bjorn me avisou.";
+            dlg_lines[1] = "Esse couro aqui é do lobo maior? Nunca vi um desse tamanho. Dá uma armadura inteira, e sobra.";
+            dlg_lines[2] = cap_espada == 0 ? "Você já lutou, dá pra ver. Vou fazer uma armadura à altura."
+                         : cap_espada == 1 ? "Caçador conhece couro bom. Esse aqui é dos melhores que já peguei."
+                         : "Pra quem mal sabia se defender, você se saiu bem. Agora vai andar protegido.";
+            dlg_lines[3] = owned[IT_LEATHER] ? "Você já tem uma armadura de couro? Então fica com o valor dela. Justo é justo."
+                                             : "Pronto. Armadura de couro, feita do couro da matilha. Por conta da vila.";
+            dlg_lines[4] = "Volta lá no Bjorn. Ele estava te esperando.";
+            dlg_n = 5; dialog_start(64); return;
+        }
         if (cap_espada == 0 && !(cap_benef & CAP_BEN_AFIA) && quest >= 1) {
             cap_benef |= CAP_BEN_AFIA;
             dlg_lines[0] = "Torvald disse que você já lutou. Deixa eu afiar essa lâmina — de graça, desta vez. Guerreiro com ferro cego não dura.";

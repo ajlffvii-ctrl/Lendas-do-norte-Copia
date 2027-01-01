@@ -30,7 +30,7 @@ static float atalho_t[4];          /* piscada curta de quando e usado */
 
 static const signed char item_icone[N_ITEMS] = {
     IC_TR_VIAJANTE, IC_TR_COURO, IC_TR_MALHA, IC_TR_ACO, -1, -1, -1, -1, IC_ESP_FERRO, IC_ESP_ACO, IC_MACHADO, IC_MACA,
-    IC_ESC_MADEIRA, IC_ESC_FERRO, IC_ARCO_CACA, IC_ARCO_LONGO, IC_TR_CACADOR, IC_TR_LINHO, IC_TR_LA, IC_CAPUZ, IC_TR_AZUL, IC_TR_CAMPO
+    IC_ESC_MADEIRA, IC_ESC_FERRO, IC_ARCO_CACA, IC_ARCO_LONGO, IC_TR_CACADOR, IC_TR_LINHO, IC_TR_LA, IC_CAPUZ, IC_TR_AZUL, IC_TR_CAMPO, IC_TR_COURO
 };
 static int at_icone(int s) { return s == SC_CURA ? IC_POC_CURA : s == SC_VIGOR ? IC_POC_VIGOR : s == SC_MAGIA ? IC_POC_MAGIA : s >= 0 && s < N_ITEMS ? item_icone[s] : -1; }
 static const char *at_nome(int s) { return s == SC_CURA ? "POÇÃO DE CURA" : s == SC_VIGOR ? "POÇÃO DE VIGOR" : s == SC_MAGIA ? "POÇÃO DE MAGIA" : items[s].name; }
@@ -100,7 +100,7 @@ static void atalho_usa(int k, int livre)
     atalho_t[k] = 0.35f;
     if (s < 0) { msg_push("Atalho vazio: escolha no menu de equipamentos"); return; }
     if (s >= SC_CURA) { beber(s); return; }
-    if (!owned[s]) return;
+    if (!owned[s] || items[s].cat == EQ_QUEST) return;
     c = items[s].cat;
     if (c == EQ_BOW) {                                     /* escolhe o arco, ou volta para a espada; armado, uma arma da lugar a outra */
         if (!livre) return;
@@ -420,7 +420,7 @@ static int eq_list(int ab, int *out)
     int i, c, n = 0;
     if (ab == AB_POCOES) { out[0] = SC_CURA; out[1] = SC_VIGOR; out[2] = SC_MAGIA; return 3; }
     for (c = 0; c < EQ_NCAT; c++) {
-        int de = c == EQ_ARMOR || c == EQ_HOOD || c == EQ_CAPE ? AB_TRAJES : c == EQ_SHIELD ? AB_ESCUDOS : AB_ARMAS;
+        int de = c == EQ_ARMOR || c == EQ_HOOD || c == EQ_CAPE || c == EQ_QUEST ? AB_TRAJES : c == EQ_SHIELD ? AB_ESCUDOS : AB_ARMAS;
         if (de != ab || (c == EQ_CAPE && !CAPES)) continue;
         for (i = 0; i < N_ITEMS; i++) if (owned[i] && items[i].cat == c && (hero_sex || !item_dela(i))) out[n++] = i;
     }
@@ -448,7 +448,7 @@ static void update_equip(const Input *in, unsigned pressed, float dt)
     if (in->buttons & BTN_SQUARE) {                      /* quadrado + direcional: poe no atalho */
         int k = (pressed & BTN_UP) ? 0 : (pressed & BTN_RIGHT) ? 1 : (pressed & BTN_DOWN) ? 2 : (pressed & BTN_LEFT) ? 3 : -1;
         eq_pega = 1;
-        if (k >= 0 && n) atalho_poe(k, list[eq_row]);
+        if (k >= 0 && n && (list[eq_row] >= SC_CURA || items[list[eq_row]].cat != EQ_QUEST)) atalho_poe(k, list[eq_row]);
         gira_heroi(in, dt);
         prev_lx = in->lx; prev_ly = in->ly;
         return;
@@ -463,7 +463,8 @@ static void update_equip(const Input *in, unsigned pressed, float dt)
         if (eq_row >= n) eq_row = 0;
         if (pressed & BTN_CROSS) {
             int s = list[eq_row];
-            if (s >= SC_CURA) beber(s);
+            if (s < N_ITEMS && items[s].cat == EQ_QUEST) { /* item de missao: so olhar */ }
+            else if (s >= SC_CURA) beber(s);
             else if (eq_vez(s)) {                                    /* tirar */
                 equipped[items[s].cat] = -1;
                 if (items[s].cat == EQ_BOW) pl.bow_mode = 0;
@@ -521,7 +522,7 @@ static void draw_equip(void)
         linha_sel(64, y + eq_y * h, 590, h);
     } else ui_texto(72, y, 27, "Nada aqui ainda", C_FRACA, 0, 0.03f);
     for (i = 0; i < n; i++) {
-        int s = list[i], q = s >= SC_CURA ? at_qtd(s) : items[s].dmg > 0.0f ? item_dano(s) : items[s].def;
+        int s = list[i], q = s >= SC_CURA ? at_qtd(s) : items[s].cat == EQ_QUEST ? 1 : items[s].dmg > 0.0f ? item_dano(s) : items[s].def;
         float yy = y + (float)i * h;
         Cor c = i == eq_row ? UC_BRANCO : C_MEIA;
         if (at_icone(s) >= 0) ui_icone_q(at_icone(s), 110, yy, h > 52.0f ? 48.0f : 44.0f, q == 0 ? 0.4f : 1.0f, q == 0);
@@ -538,7 +539,8 @@ static void draw_equip(void)
         if (s < N_ITEMS && items[s].cat == EQ_WEAPON && equipped[EQ_SHIELD] < 0) { snprintf(desc, sizeof desc, "%s. Sem escudo, vai nas duas mãos: bate mais, defende menos", d); d = desc; }
         ui_paragrafo(72, 688, 575, 25, 30, d, C_MEIA, 0.02f, -1);
         y = ui_largura(25, d, 0.02f) > 575.0f ? 762.0f : 734.0f;
-        if (s >= SC_CURA) compara(72, y, "VOCÊ TEM", -1, at_qtd(s), "");
+        if (s < N_ITEMS && items[s].cat == EQ_QUEST) ui_texto(72, y, 25, "ITEM DE MISSÃO", UC_OURO2, 0, 0.09f);
+        else if (s >= SC_CURA) compara(72, y, "VOCÊ TEM", -1, at_qtd(s), "");
         else if (items[s].dmg > 0.0f) {
             float x = compara(72, y, "DANO", at >= 0 ? item_dano(at) : -1, item_dano(s), "");
             x = compara(x, y, items[s].cat == EQ_BOW ? "PUXADA" : "RITMO", -1, (int)(items[s].speed * 100.0f + 0.5f), "%");
@@ -554,7 +556,7 @@ static void draw_equip(void)
     ui_linha(64, 796, 1150, cor_a(UC_TINTA, 0.5f), cor_a(UC_TINTA, 0.0f));
     {
         int s = n ? list[eq_row] : -1;
-        const char *const pe[] = { "X", s >= SC_CURA ? "BEBER" : s >= 0 && eq_vez(s) ? "TIRAR" : s >= 0 && eq_on(s) ? "USAR" : s >= 0 && items[s].dmg <= 0.0f && items[s].cat != EQ_SHIELD ? "VESTIR" : "EQUIPAR",
+        const char *const pe[] = { "X", s >= SC_CURA ? "BEBER" : s >= 0 && eq_vez(s) ? "TIRAR" : s >= 0 && eq_on(s) ? "USAR" : s >= 0 && s < N_ITEMS && items[s].cat == EQ_QUEST ? "ITEM DE MISSÃO" : s >= 0 && items[s].dmg <= 0.0f && items[s].cat != EQ_SHIELD ? "VESTIR" : "EQUIPAR",
                                    "Q + D", "PÔR NO ATALHO", "O", "VOLTAR", 0 };
         static const char *const pd[] = { "R3", "GIRAR", 0 };
         ui_ajuda(72, 838, 0, pe);
