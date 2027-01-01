@@ -4,9 +4,14 @@
 #include "mathx.h"
 
 #define R_NEAR     0.25f
-#define R_FOG_NEAR 18.0f
-#define R_FOG_FAR  48.0f
-#define R_DRAW_FAR 50.0f
+/* o sol da tarde, do sudoeste e baixo: acende as serras, o castelo, os paredoes e a falesia, que olham para o sul e o oeste */
+#define SOL_X (-0.5206f)
+#define SOL_Y 0.6608f
+#define SOL_Z 0.5407f
+#define R_DRAW_FAR 90.0f        /* pessoas, bichos e objetos pequenos; casas, arvores e o terreno vao mais longe */
+/* neblina do ar: nada ate R_FOG_INI e depois 1 - exp(-(z - R_FOG_INI) / R_FOG_D) */
+#define R_FOG_INI  45.0f
+#define R_FOG_D    1500.0f
 
 /* vertice em espaco de camera (x direita, y cima, z frente) com cor */
 typedef struct {
@@ -19,11 +24,15 @@ typedef struct {
 /* calcula outcode e projecao de um vertice ja em espaco de camera */
 void r_vv_prep(VV *v);
 /* a VU1 aceita este vertice? (na frente do plano de perto e dentro da banda de guarda; ela larga a face que tem um fora) */
+int  r_lote_fora(VV *v, int n, unsigned char *fora);
 int  r_vu_inside(const VV *v);
 /* matriz mundo -> camera (3x4 por linha), luz do sol em espaco de camera, neblina */
 void r_view_matrix(float m[12]);
 V3   r_sun_view(void);
+void r_lente(float fx, float fy, float a, float b);     /* mapa: foco em pontos da tela e neblina a + b * z, ate o proximo r_begin */
 float r_fog_factor(float z);
+void  r_fog_at(float z);         /* a VU1 e o GS fazem a neblina em linha reta: escolhe o trecho da curva para o que esta a z metros */
+int  r_sphere_in_view(V3 c, float radius);     /* como r_sphere_visible, sem limite de distancia */
 
 /* captura de geometria estatica: desenha uma vez no inicio e guarda os triangulos ja iluminados */
 void r_capture_begin(void);
@@ -32,8 +41,11 @@ void r_draw_captured(int vstart, int vcount, int tstart, int tcount);
 /* converte geometria capturada em malha da VU1 (-1 se nao houver VU1) */
 int  r_captured_to_vu(int vstart, int vcount, int tstart, int tcount);
 V3   r_cam_pos(void);
-void r_clouds(float t);         /* camada de nuvens (logo depois de r_sky) */
-extern int r_blend;          /* 1 nuvens; 2 reflexo na agua (plat_refl_tri) */
+/* nuvens e lua (logo depois de r_sky; ver ceu.h) */
+void r_clouds(float t, Col sol, Col baixo, Col ceu, float fechado, float lua, float ang);
+float r_nuvem_em(float sx, float sy);    /* quanto de nuvem ha na frente de um ponto do ceu na tela (0 a 1) */
+float r_ceu_uv(float az, float el, float t, float *u, float *v);      /* ponto da folha para uma direcao do ceu; devolve a opacidade (0 a 1) */
+extern int r_blend;          /* 2: reflexo na agua (plat_refl_tri) */
 extern int r_shadow_alpha;   /* > 0: r_tri_view_tex desenha sombra (alfa 0..128) */
 
 typedef struct {
@@ -54,6 +66,7 @@ int  r_sprite(V3 p, float size, float *sx, float *sy, float *q, float *half, flo
 /* noite (e entardecer): cores do mundo puxadas para tint na proporcao amt (0 = dia) */
 void r_set_night(Col tint, float amt);
 float r_night_amount(void);
+void r_night_get(float q[4]);        /* so no simulador: a tinta de agora (a da pessoa, se estiver perto de uma luz) */
 /* luzes (x, y, z, raio, r, g, b com a intensidade): primeiro as nfire fogueiras, que tremem e clareiam o chao a cada quadro; depois
    os lampioes, que aqui so contam para pessoas e objetos soltos (no chao e nas casas a luz deles e fixa, ver world.c) */
 void r_set_lights(const float (*l)[7], int n, int nfire);

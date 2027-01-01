@@ -18,6 +18,9 @@ void r_set_night(Col tint, float amt)
     vu1_set_ambient_tint(tint.r, tint.g, tint.b, amt);
 }
 float r_night_amount(void) { return night_amt; }
+#ifdef HOST_BUILD
+void r_night_get(float q[4]) { q[0] = night_r; q[1] = night_g; q[2] = night_b; q[3] = night_amt; }
+#endif
 
 /* ---------- luz das fogueiras ----------
    Cada luz: x, y, z, raio, r, g, b (cor ja multiplicada pela intensidade, em 0..255). O chao recebe a luz por
@@ -134,6 +137,9 @@ void r_menu_sun(float dir, float cima, float frente)
     sun_da_tela = 1;
 }
 
+static int fog_zona;             /* trecho da curva da neblina que esta na VU1 */
+static int fog_reta;             /* neblina do mapa (r_lente) */
+
 void r_begin(const Camera *cam, Col sky_top, Col fog)
 {
     float W = (float)plat_width(), H = (float)plat_height();
@@ -159,9 +165,10 @@ void r_begin(const Camera *cam, Col sky_top, Col fog)
     sky_top_col = sky_top;
     plat_set_fog((unsigned char)clampf(fog.r, 0, 255), (unsigned char)clampf(fog.g, 0, 255),
                  (unsigned char)clampf(fog.b, 0, 255));
-    sun_dir = v3norm(v3(0.45f, 0.8f, -0.35f));
+    sun_dir = v3(SOL_X, SOL_Y, SOL_Z);
     if (sun_da_tela) sun_dir = v3norm(v3sub(v3add(v3scale(cam_r, sun_tela.x), v3scale(cam_u, sun_tela.y)), v3scale(cam_f, sun_tela.z)));
     sun_da_tela = 0;
+    fog_reta = 0;
     r_tri_count = 0;
 
     if (vu1_active()) {
@@ -171,7 +178,10 @@ void r_begin(const Camera *cam, Col sky_top, Col fog)
         fog3[0] = fog.r; fog3[1] = fog.g; fog3[2] = fog.b;
         lv[0] = l.x; lv[1] = l.y; lv[2] = l.z;
         vu1_frame_begin();
-        vu1_set_camera(V, FX, FY, CX, CY, R_NEAR, R_FOG_NEAR, R_FOG_FAR, fog3, lv);
+        vu1_set_camera(V, FX, FY, CX, CY, R_NEAR, R_FOG_INI, R_FOG_INI + R_FOG_D, fog3, lv);
+        vu1_set_cam_pos(cam_pos.x, cam_pos.y, cam_pos.z);
+        fog_zona = -1;
+        r_fog_at(0.0f);
     }
 }
 
@@ -245,7 +255,51 @@ int r_sphere_visible(V3 c, float radius)
     return r_view_sphere_visible(v.x, v.y, v.z, radius);
 }
 
-float r_fog_factor(float z) { return clampf((z - R_FOG_NEAR) / (R_FOG_FAR - R_FOG_NEAR), 0.0f, 1.0f); }
+/* mapa (carta.h): depois de r_begin, outro foco (em pontos da tela) e a neblina numa reta so, a + b * z. Valem ate o proximo r_begin */
+static float fog_ra, fog_rb;
+void r_lente(float fx, float fy, float a, float b)
+{
+    FX = fx; FY = fy;
+    GX = 900.0f / FX; GY = 800.0f / FY;
+    tanx = CX / FX * 1.08f; tany = CY / FY * 1.08f;
+    fog_reta = 1; fog_ra = a; fog_rb = b;
+    if (vu1_active()) {
+        static const float lv[3] = { 0.0f, 1.0f, 0.0f };
+        float V[12], fog3[3];
+        r_view_matrix(V);
+        fog3[0] = fog_col.r; fog3[1] = fog_col.g; fog3[2] = fog_col.b;
+        vu1_set_camera(V, FX, FY, CX, CY, R_NEAR, R_FOG_INI, R_FOG_INI + R_FOG_D, fog3, lv);
+        vu1_set_fog(a, b);
+    }
+}
+
+float r_fog_factor(float z)
+{
+    if (fog_reta) { z = fog_ra + fog_rb * z; return z < 0.0f ? 0.0f : z > 1.0f ? 1.0f : z; }
+    float x = (z - R_FOG_INI) * (1.0f / R_FOG_D);
+    if (x <= 0.0f) return 0.0f;
+    return 1.0f - 1.0f / (1.0f + x * (1.0f + x * (0.48f + x * 0.235f)));          /* quase 1 - exp(-x), sem a conta cara */
+}
+
+void r_fog_at(float z)
+{
+    static const float lim[] = { 0.0f, 90.0f, 170.0f, 330.0f, 640.0f, 1200.0f, 2200.0f, 4200.0f };
+    int k = 0;
+    if (fog_reta) return;
+    while (k < 6 && z > lim[k + 1]) k++;
+    if (k == fog_zona) return;
+    fog_zona = k;
+    {   float f0 = r_fog_factor(lim[k]), b = (r_fog_factor(lim[k + 1]) - f0) / (lim[k + 1] - lim[k]);
+        vu1_set_fog(f0 - b * lim[k], b); }
+}
+
+int r_sphere_in_view(V3 c, float radius)
+{
+    V3 v = r_to_view(c);
+    if (v.z + radius < R_NEAR) return 0;
+    if (fabsf(v.x) > (v.z > 0.0f ? v.z : 0.0f) * tanx + radius * 1.25f) return 0;
+    return fabsf(v.y) <= (v.z > 0.0f ? v.z : 0.0f) * tany + radius * 1.25f;
+}
 
 V3 r_sun_view(void) { return v3(v3dot(sun_dir, cam_r), v3dot(sun_dir, cam_u), v3dot(sun_dir, cam_f)); }
 
@@ -259,7 +313,7 @@ void r_view_matrix(float m[12])
 Col r_apply_fog(Col c, float z)
 {
     if (capturing) return c;
-    float f = clampf((z - R_FOG_NEAR) / (R_FOG_FAR - R_FOG_NEAR), 0.0f, 1.0f);
+    float f = r_fog_factor(z);
     return colmix(c, fog_col, f);
 }
 
@@ -287,6 +341,24 @@ int r_vu_inside(const VV *v)
     /* os mesmos limites do microprograma (GUARD em vu1.c), com uma folga: a face na divisa e desenhada pelos dois */
     float g = 1580.0f * v->z;
     return v->z > R_NEAR * 1.04f && fabsf(v->x) * FX < g && fabsf(v->y) * FY < g;
+}
+
+/* n vertices com so x, y, z (espaco da camera): oc recebe os planos da tela que cada um viola, e fora[i] = 1 se a VU1 nao pode desenhar
+   (r_vu_inside). Devolve quantos estao fora, ou -1 se todos ficam do lado de la de um mesmo plano (nada aparece) */
+int r_lote_fora(VV *v, int n, unsigned char *fora)
+{
+    float gx = 1580.0f / FX, gy = 1580.0f / FY;
+    int i, nf = 0, todos = ~0;
+    for (i = 0; i < n; i++) {
+        float x = v[i].x, y = v[i].y, z = v[i].z, ax = fabsf(x), ay = fabsf(y), tx = tanx * z, ty = tany * z;
+        int oc = z < R_NEAR;
+        if (ax > tx) { if (x > tx) oc |= 2; if (-x > tx) oc |= 4; }
+        if (ay > ty) { if (y > ty) oc |= 8; if (-y > ty) oc |= 16; }
+        v[i].oc = oc; todos &= oc;
+        fora[i] = !(z > R_NEAR * 1.04f && ax < gx * z && ay < gy * z);
+        nf += fora[i];
+    }
+    return todos ? -1 : nf;
 }
 
 void r_vv_prep(VV *v)
@@ -377,7 +449,7 @@ static unsigned char fogf(float z)
 }
 
 int r_shadow_alpha;   /* > 0: os triangulos viram sombra no chao (plat_shadow_tri) */
-int r_blend;          /* 1: triangulos com textura misturados ao fundo (nuvens) */
+int r_blend;          /* 2: reflexo na agua, misturado ao fundo */
 
 /* cor do vertice com a noite por cima (menos nas nuvens, sombras e no que brilha) */
 static void sv_color(const VV *v, SV *s)
@@ -415,7 +487,6 @@ static int draw_tex;   /* textura do triangulo sendo desenhado (0 = sem) */
 static void emit(const SV *a, const SV *b, const SV *c)
 {
     if (r_blend == 2) { plat_refl_tri(a, b, c, draw_tex); return; }
-    if (r_blend) { plat_tri_tex_blend(a, b, c, draw_tex); return; }
     if (r_shadow_alpha) { plat_shadow_tri(a, b, c, (unsigned char)r_shadow_alpha); return; }
     if (draw_tex) plat_tri_tex(a, b, c, draw_tex);
     else plat_tri(a, b, c);
@@ -853,7 +924,7 @@ static void r_mcone_body(const M34 *m, float y0, float h, float r, int sides, Co
 
 void r_capture_begin(void)
 {
-    sun_dir = v3norm(v3(0.45f, 0.8f, -0.35f));
+    sun_dir = v3(SOL_X, SOL_Y, SOL_Z);
     capturing = 1;
     cap_v0 = cap_nv;
     cap_t0 = cap_nt;
@@ -910,7 +981,7 @@ int r_captured_to_vu(int vstart, int vcount, int tstart, int tcount)
 {
     int i, k;
     (void)vstart; (void)vcount;
-    if (!vu1_ready() || tcount <= 0) return -1;
+    if (!vu1_skin_ready() || tcount <= 0) return -1;
     if (!vu1_mesh_begin(tcount * 3)) return -1;
     for (i = 0; i < tcount; i++)
         for (k = 0; k < 3; k++) {
@@ -926,41 +997,7 @@ int r_captured_to_vu(int vstart, int vcount, int tstart, int tcount)
     return vu1_mesh_end();
 }
 
-/* nuvens: um plano alto que acompanha a camera; a textura fica presa ao mundo e anda com o vento.
-   Some perto do horizonte (opacidade pelo vertice) */
-void r_clouds(float t)
-{
-    enum { N = 8 };
-    static VV g[N + 1][N + 1];
-    V3 cp = cam_pos;
-    float ext = 320.0f, hy = cp.y + 48.0f;
-    int i, j;
-    for (i = 0; i <= N; i++)
-        for (j = 0; j <= N; j++) {
-            float dx = ((float)i / N - 0.5f) * 2.0f * ext, dz = ((float)j / N - 0.5f) * 2.0f * ext;
-            float wx = cp.x + dx, wz = cp.z + dz, d2 = (dx * dx + dz * dz) / (ext * ext), al;
-            V3 p = r_to_view(v3(wx, hy, wz));
-            al = 1.0f - d2 * 1.6f;
-            if (al < 0.0f) al = 0.0f;
-            g[i][j].x = p.x; g[i][j].y = p.y; g[i][j].z = p.z;
-            g[i][j].r = 128.0f * al;
-            g[i][j].g = 238.0f + (40.0f - 238.0f) * night_amt * 1.4f;     /* nuvens cinza-azuladas a noite */
-            g[i][j].b = 246.0f + (70.0f - 246.0f) * night_amt * 1.4f;
-            g[i][j].u = (wx + t * 1.6f) / 150.0f;
-            g[i][j].v = (wz + t * 0.7f) / 150.0f;
-            r_vv_prep(&g[i][j]);
-        }
-    r_blend = 1;
-    for (i = 0; i < N; i++)
-        for (j = 0; j < N; j++) {
-            /* visto de baixo; triangulo com opacidade zero nos tres cantos nem vai ao GS */
-            if (g[i][j].r > 0.0f || g[i + 1][j].r > 0.0f || g[i + 1][j + 1].r > 0.0f)
-                r_tri_view_tex(&g[i][j], &g[i + 1][j], &g[i + 1][j + 1], TX_CLOUDS);
-            if (g[i][j].r > 0.0f || g[i + 1][j + 1].r > 0.0f || g[i][j + 1].r > 0.0f)
-                r_tri_view_tex(&g[i][j], &g[i + 1][j + 1], &g[i][j + 1], TX_CLOUDS);
-        }
-    r_blend = 0;
-}
+#include "ceu.h"
 
 /* ---------- modelo articulado na VU1 ---------- */
 
@@ -1010,7 +1047,7 @@ int r_art_build_end(RArt *a)
     a->vu = -1;
     a->nb = art_n;
     for (i = 0; i < art_n; i++) m_inv(&art_m[i], &a->binv[i]);
-    if (vu1_ready() && tc > 0 && vu1_mesh_begin(tc * 3)) {
+    if (vu1_skin_ready() && tc > 0 && vu1_mesh_begin(tc * 3)) {
         for (i = 0; i < tc; i++)
             for (k = 0; k < 3; k++) {
                 const float *p = cap_pos[cap_tri[ts + i][k]];
