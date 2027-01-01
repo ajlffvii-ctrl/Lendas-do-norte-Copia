@@ -1351,7 +1351,7 @@ static void cap1_surge_chefe(void)
    Cada trecho termina numa pergunta com escolha (dlg_opts); a reacao a
    resposta abre o trecho seguinte (cap1_torvald_trecho, chamado na escolha). */
 static const char *const cap1_perguntas[3] = {
-    "De onde você vem?", "Sabe usar essa espada, ou é enfeite?", "Pretende ficar ou só passar?"
+    "De onde você vem?", "Sabe usar essa espada, ou é só de enfeite?", "Pretende ficar ou só esta de passagem?"
 };
 static const char *const cap1_opcoes[3][3] = {
     { "De uma vila que não existe mais", "Do sul, procurando trabalho", "Prefiro não falar do passado" },
@@ -1359,12 +1359,12 @@ static const char *const cap1_opcoes[3][3] = {
     { "Se houver trabalho, fico", "Só até o inverno passar", "Ainda não sei" }
 };
 static const char *const cap1_reacoes[3][3] = {
-    { "Então você sabe como é perder uma casa. Aqui a gente tenta não perder a nossa.",
+    { "Então você sabe como é perder uma casa. Aqui a gente tenta manter a nossa.",
       "Trabalho tem. O que falta é gente disposta — e viva no fim do dia.",
-      "Passado escondido costuma cobrar depois. Fica de olho, viajante: eu também fico." },
+      "Passado escondido costuma cobrar caro depois. Fique de olho, viajante: eu também estou." },
     { "Então a estrada não te assusta. Bom. Vai precisar.",
-      "Lobo não é gente, mas já é começo. E lobo é o que não falta.",
-      "Pelo menos é honesto. Se ficar, passa no quintal da guarda um dia — treino nunca fez mal a ninguém." },
+      "Já é um bom começo.",
+      "Pelo menos é honesto. Se for ficar, converse comigo depois, treino nunca fez mal a ninguém." },
     { "Então talvez tenha chegado ao lugar certo. Ou ao errado, depende do dia.",
       "Justo. Mas o inverno aqui muda a cabeça de muita gente.",
       "Pelo menos não mente. Já é mais que a maioria." }
@@ -1376,7 +1376,7 @@ static void cap1_torvald_trecho(int trecho)
     dlg_who = 5;               /* Torvald */
     dlg_opt_n = 0;
     if (trecho == 0) {
-        dlg_lines[0] = "Alto. Pedrafria não recebe estranho de braços abertos.";
+        dlg_lines[0] = "Alto. Não estamos recebendo estranhos de braços abertos.";
         dlg_lines[1] = "E o que um viajante procura aqui, tão longe de tudo?";
         dlg_lines[2] = cap1_perguntas[0];
         dlg_n = 3;
@@ -1387,9 +1387,9 @@ static void cap1_torvald_trecho(int trecho)
         dlg_n = 2;
     } else {
         dlg_lines[0] = cap1_reacoes[2][cap_intencao < 0 ? 0 : cap_intencao];
-        dlg_lines[1] = "Escuta. Os lobos desceram da mata e estão pegando o gado — e semana passada quase pegaram um menino.";
+        dlg_lines[1] = "Ouça. Os lobos desceram da mata e estão pegando o gado, semana passada quase pegaram um menino.";
         dlg_lines[2] = "Fala com o Bjorn, o ancião. A casa dele é ali adiante. Ele explica melhor e paga quem resolver.";
-        dlg_lines[3] = "E viajante... bem-vindo a Pedrafria. Não morre no primeiro dia, que dá trabalho pra gente.";
+        dlg_lines[3] = "E viajante... bem-vindo a Pedrafria. Não morra no primeiro dia.";
         dlg_n = 4;
     }
     if (trecho < 3) {
@@ -1412,16 +1412,16 @@ static void talk_npc(void)
             dlg_n = 1; dialog_start(0);
             break;
         }
-        dlg_lines[0] = "Torvald te deixou passar, então ou você é honesto ou é bom de conversa. Senta. Come primeiro. Negócio com fome não presta.";
-        dlg_lines[1] = cap_origem == 0 ? "Ele me disse da sua vila. Sinto muito. Pedrafria pode ser a próxima casa, se quiser — mas casa aqui se ganha trabalhando."
-                     : cap_origem == 1 ? "Veio do sul atrás de trabalho, é? Trabalho tem. Quero ver se você fica quando apertar."
-                     : "Não quis falar de onde vem. Tudo bem — eu julgo pelo que a pessoa faz aqui, não pelo que fez lá fora. Mas vou estar olhando.";
+        dlg_lines[0] = "Torvald te deixou passar, então ou você é honesto ou é muito bom de conversa.";
+        dlg_lines[1] = cap_origem == 0 ? "Torvald me contou sobre sua vila. Sinto muito. Pedrafria pode ser sua próxima casa, se quiser."
+                     : cap_origem == 1 ? "Veio do sul atrás de trabalho?"
+                     : "Não quis falar de onde vem. Tudo bem — eu julgo pelo que a pessoa faz aqui, não pelo que fez lá fora. Mas vou estar de olho.";
         dlg_lines[2] = "Os lobos sempre rondaram a mata, mas esse ano estão diferentes: mais, e sem medo de gente. Ontem entraram no cercado do Sven em plena luz do dia.";
-        dlg_lines[3] = "Preciso de alguém que entre na mata fechada, a noroeste daqui, e mate oito deles. Não vou mentir: é serviço perigoso, e a vila não é rica.";
+        dlg_lines[3] = "Preciso de alguém que entre na mata fechada, e elimine a matilha a noroeste daqui. Não vou mentir: é um serviço perigoso, e a vila não tem muito dinheiro.";
         dlg_lines[4] = "Mas pago em ouro, poções e equipamento. Faz isso, e Pedrafria começa a te dever uma.";
-        dlg_lines[5] = cap_espada == 0 ? "Torvald disse que você já lutou. Então não vou te insultar explicando o óbvio. Só não subestima a matilha."
-                     : cap_espada == 1 ? "Caçador, é? Então sabe que lobo cercado morde. Usa a cabeça, não só a espada."
-                     : "E não tenta ser herói. Oito lobos, um de cada vez se der. Se a coisa apertar, corre. Morto não recebe pagamento.";
+        dlg_lines[5] = cap_espada == 0 ? "Torvald disse que você já lutou. Então não vou te insultar explicando o óbvio. Só não subestime a matilha."
+                     : cap_espada == 1 ? "Caçador, é? Então sabe que lobo cercado morde. Use a cabeça, não só a espada."
+                     : "Não tenta ser herói. Se a coisa apertar, corra. Mortos não recebem pagamento.";
         dlg_n = 6; dialog_start(1);
         break;
     case 1:
@@ -1433,10 +1433,10 @@ static void talk_npc(void)
         dlg_n = 1; dialog_start(0);
         break;
     case 2:
-        dlg_lines[0] = "Oito lobos... e esse tamanho todo? Um bicho assim não desce pra perto de vila à toa. Algo está empurrando eles pra cá.";
+        dlg_lines[0] = "Oito lobos... e um com esse tamanho todo? Um bicho assim não desce pra perto de vila à toa.";
         dlg_lines[1] = cap_intencao == 0 ? "Disse que ficava se houvesse trabalho. Pois bem: trabalho não vai faltar. Bem-vindo a Pedrafria."
                      : cap_intencao == 1 ? "Até o inverno passar, você disse. Do jeito que as coisas andam, talvez o inverno te convença a ficar mais."
-                     : "E então, viajante? Já sabe se fica? Não precisa responder agora. Pedrafria tem paciência.";
+                     : "E então, viajante? Já sabe se fica? Não precisa responder agora.";
         dlg_lines[2] = "Tome o pagamento: moedas, poções, armadura de couro e um capuz. Você ganhou seu lugar aqui.";
         dlg_lines[3] = "Mas há algo pior. No cemitério de Valdrun, a nordeste, os mortos despertaram.";
         dlg_lines[4] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
@@ -5412,7 +5412,7 @@ static void talk_villager(int i)
         }
         if (quest >= 5) dlg_lines[0] = "Os mortos voltaram a dormir. Pedrafria lhe deve muito.";
         else dlg_lines[0] = k % 2 ? "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."
-                                  : "Fique atento, viajante. Eu vigio a estrada e a mata.";
+                                  : "Fique atento, viajante. Eu vigio as estradas e a mata.";
         dlg_n = 1;
         break;
     }
