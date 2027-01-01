@@ -687,16 +687,19 @@ static int cap_treino, cap_chefe;
 /* O guarda barra a entrada de Pedrafria ate o interrogatorio acabar: o nucleo
    da vila (praca, Bjorn, lojas) fica dentro de um circulo de raio
    CAP1_GATE_R em volta do centro, e quem esta fora nao cruza para dentro
-   antes de responder. Torvald fica no portao norte (sobre o circulo, entre
-   os lampioes da entrada) e intercepta no perimetro quem tenta contornar
-   por outro lado. Quem ja esta dentro (save antigo) pode sair; so e barrado
-   ao tentar reentrar. Depois das respostas ele sai da frente e volta a ronda. */
+   antes de responder. Torvald fica parado no posto dele, no portao norte
+   (sobre o circulo, entre os lampioes da entrada), de bracos cruzados: nao
+   persegue quem tenta contornar por outro lado nem faz ronda depois das
+   respostas. Quem encosta na barreira longe do portao recebe o aviso de
+   falar com ele na entrada. Quem ja esta dentro (save antigo) pode sair;
+   so e barrado ao tentar reentrar. */
 #define CAP1_GATE_R 14.5f
 #define CAP1_GATE_X VILLAGE_X
 #define CAP1_GATE_Z (VILLAGE_Z - CAP1_GATE_R)
 #define CAP1_CHEGADA_X VILLAGE_X              /* onde o jogador assume o controle, antes do portao */
 #define CAP1_CHEGADA_Z (VILLAGE_Z - 18.5f)
-static int cap_liberando;   /* interrogatorio acabou: Torvald saindo da frente do portao */
+static int cap_barreira_tocou;   /* o viajante encostou na barreira neste quadro */
+static float cap_barreira_aviso_t;   /* espera entre avisos da barreira */
 static int cap_barrando(void) { return quest == 0 && cap_intencao < 0; }
 /* nao deixa cruzar de fora para dentro do nucleo enquanto o guarda barra */
 static void cap1_barreira(float ox, float oz)
@@ -711,6 +714,7 @@ static void cap1_barreira(float ox, float oz)
     pl.x = VILLAGE_X + dx / d * (CAP1_GATE_R + 0.02f);   /* um fio fora do circulo, para nao "ja estar dentro" no quadro seguinte */
     pl.z = VILLAGE_Z + dz / d * (CAP1_GATE_R + 0.02f);
     pl.y = world_height(pl.x, pl.z);
+    cap_barreira_tocou = 1;
 }
 enum { CAP_BEN_NOITE = 1, CAP_BEN_AFIA = 2 };
 
@@ -1267,7 +1271,8 @@ void game_init(void)
 
     quest = 0;
     cap_origem = cap_espada = cap_intencao = -1;
-    cap_treino = cap_chefe = cap_benef = cap_liberando = 0;
+    cap_treino = cap_chefe = cap_benef = 0;
+    cap_barreira_tocou = 0; cap_barreira_aviso_t = 0.0f;
     state = ST_TITLE;
     gtime = 0.0f;
     save_probe();      /* ha jogo salvo? (a tela de titulo oferece continuar) */
@@ -1529,8 +1534,7 @@ static void dialog_finished(void)
         cap1_ativar_matilha();
         notice_show("NOVA MISSÃO: LOBOS DA MATA");
         break;
-    case 61:   /* Torvald liberou o viajante: sai da frente do portao */
-        cap_liberando = 1;
+    case 61:   /* Torvald liberou o viajante e fica parado no posto dele */
         notice_show("FALE COM BJORN EM PEDRAFRIA");
         break;
     case 62:   /* treino com o Torvald (so para quem mal sabe se defender) */
@@ -4524,19 +4528,16 @@ static void villagers_init(void)
     v->stops[3] = mk_stop(wp(VILLAGE_X + 4.0f, VILLAGE_Z + 3.4f), 0.0f, CLIP_RIDLE, FACE_KEEP);
     v->nstops = 4;
 
-    /* Torvald, o guarda: ronda a vila com a espada na bainha e o escudo nas costas */
+    /* Torvald, o guarda: parado no posto do portao norte, de bracos cruzados,
+       com a espada na bainha e o escudo nas costas (so sai do posto para
+       lutar com lobo que entrou na vila, e depois volta) */
     v = add_vil("TORVALD", "GUARDA", 0, SHOP_NONE);
     v->hair = CB_COQUE; v->hcol = 1; v->beard = BA_BIFURCADA; v->pal = pal_torvald;
     v->extra = (1u << HP_SHE_IRON) | (1u << HP_SCAB_IRON) | (1u << HP_SHB_WOOD);
     v->outfit = OUTFIT_MAIL;
     v->guard = 1;
     v->stops[0] = mk_stop(wp(CAP1_GATE_X, CAP1_GATE_Z), 5.0f, CLIP_FOLD, PI_F);   /* portao norte, barrando a entrada */
-    v->stops[1] = mk_stop(wp(VILLAGE_X + 12.5f, VILLAGE_Z - 9.0f), 0.0f, CLIP_RIDLE, FACE_KEEP);
-    v->stops[2] = mk_stop(wp(VILLAGE_X + 15.0f, VILLAGE_Z + 2.0f), 4.0f, CLIP_FOLD, PI_F * 0.5f);
-    v->stops[3] = mk_stop(wp(VILLAGE_X + 10.0f, VILLAGE_Z + 12.0f), 4.0f, CLIP_FOLD, 0.0f);
-    v->stops[4] = mk_stop(wp(VILLAGE_X + 15.0f, VILLAGE_Z + 2.0f), 0.0f, CLIP_RIDLE, FACE_KEEP);
-    v->stops[5] = mk_stop(wp(VILLAGE_X + 12.5f, VILLAGE_Z - 9.0f), 0.0f, CLIP_RIDLE, FACE_KEEP);
-    v->nstops = 6;
+    v->nstops = 1;
 
     {   /* vilas novas: dois moradores em cada, com rotina pela praca (poco, lenha, casas) */
         static const struct {
@@ -4678,7 +4679,7 @@ static int guard_update(Villager *v, const SkinModel *m, float dt)
         if (v->calm_t <= 0.0f) {
             skin_play(&v->sa, CLIP_SHEATHE_S, 1, 1.4f);
             v->swap_t = 0.55f;
-            v->arrived = 0;      /* volta para a ronda */
+            v->arrived = 0;      /* volta para o posto do portao */
             v->best_d = 1e9f;
             v->stuck_t = 0.0f;
         }
@@ -4913,49 +4914,29 @@ static void villagers_update(float dt)
         if (dp > 70.0f && !talking) continue;
         if (v->busy_t > 0.0f) v->busy_t -= dt;
         if (v->greet_cd > 0.0f) v->greet_cd -= dt;
-        if (v->guard && cap_barrando() && !talking) {
-            /* Capitulo 1: Torvald barra a entrada ate interrogar o viajante. Fica no
-               portao norte e, se o viajante tenta contornar, corre pelo perimetro do
-               nucleo para ficar na frente dele (a barreira segura a passagem). */
-            float pd = dist2d(pl.x, pl.z, VILLAGE_X, VILLAGE_Z), tx = CAP1_GATE_X, tz = CAP1_GATE_Z, d;
-            if (pd >= CAP1_GATE_R - 0.5f && pd < 26.0f) {
-                tx = VILLAGE_X + (pl.x - VILLAGE_X) / pd * CAP1_GATE_R;
-                tz = VILLAGE_Z + (pl.z - VILLAGE_Z) / pd * CAP1_GATE_R;
-            }
-            d = dist2d(v->x, v->z, tx, tz);
-            v->cur = 0; v->arrived = 1;
-            if (d > 0.18f && v->stuck_t > 1.2f) {
-                /* caminho fechado (ex.: a taverna entre ele e o lado sul): espera de bracos cruzados;
-                   se o viajante muda de lado, o alvo muda e ele volta a interceptar */
-                if (fabsf(tx + tz - v->best_d) > 2.0f) v->stuck_t = 0.0f;
-                v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 3.0f * dt);
-                skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
-            } else if (d > 0.18f) {
-                float sp = clampf(d * 2.2f, 1.3f, 5.6f), ox = v->x, oz = v->z;
-                v->best_d = tx + tz;   /* alvo atual, para saber se o viajante mudou de lado */
-                v->yaw = turn_to(v->yaw, atan2f(tx - v->x, tz - v->z), 5.0f * dt);
-                move_body(&v->x, &v->z, sinf(v->yaw) * sp * dt, cosf(v->yaw) * sp * dt, 0.30f);
-                if (dist2d(v->x, v->z, ox, oz) < sp * dt * 0.3f) v->stuck_t += dt; else v->stuck_t = 0.0f;
-                skin_play_sync(&v->sa, m, sp > 4.2f ? CLIP_RUN : sp > 2.0f ? CLIP_JOG : CLIP_WALK,
-                               sp / passo_nat[sp > 4.2f ? 2 : sp > 2.0f ? 1 : 0]);
-            } else {
-                v->yaw = turn_to(v->yaw, atan2f(pl.x - v->x, pl.z - v->z), 3.0f * dt);
-                skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
-            }
-        } else if (v->guard && cap_liberando && !talking) {
-            /* respondeu: sai da frente do portao e volta para a ronda */
-            float tx = CAP1_GATE_X + 3.8f, tz = CAP1_GATE_Z + 0.3f;
-            if (dist2d(v->x, v->z, tx, tz) > 0.15f) {
-                v->yaw = turn_to(v->yaw, atan2f(tx - v->x, tz - v->z), 5.0f * dt);
+        if (v->guard && !talking && guard_update(v, m, dt)) {
+            /* lutando com lobo que entrou na vila: nada de acenos */
+        } else if (v->guard && !talking) {
+            /* Torvald fica parado no posto do portao norte, de bracos cruzados:
+               barrando a entrada antes do interrogatorio e no mesmo posto depois
+               dele. Nao persegue quem tenta contornar (a barreira segura a
+               passagem) e nao faz ronda; so vira para olhar o jogador de perto.
+               Se a luta com um lobo o tirou do posto, volta andando para ele. */
+            float d = dist2d(v->x, v->z, CAP1_GATE_X, CAP1_GATE_Z);
+            v->cur = 0; v->arrived = 1; v->greet_t = 0.0f;
+            if (d > 0.18f) {
+                v->yaw = turn_to(v->yaw, atan2f(CAP1_GATE_X - v->x, CAP1_GATE_Z - v->z), 5.0f * dt);
                 move_body(&v->x, &v->z, sinf(v->yaw) * 1.6f * dt, cosf(v->yaw) * 1.6f * dt, 0.30f);
                 skin_play_sync(&v->sa, m, CLIP_WALK, 1.6f / passo_nat[0]);
+                if (d < v->best_d - 0.05f) { v->best_d = d; v->stuck_t = 0.0f; }
+                else v->stuck_t += dt;
+                if (v->stuck_t > 4.0f && dp > 20.0f) { v->x = CAP1_GATE_X; v->z = CAP1_GATE_Z; v->stuck_t = 0.0f; }
             } else {
-                cap_liberando = 0;
-                v->cur = 1; v->arrived = 0; v->best_d = 999.0f; v->stuck_t = 0.0f;
+                v->x = CAP1_GATE_X; v->z = CAP1_GATE_Z;
+                v->best_d = 1e9f; v->stuck_t = 0.0f;
+                v->yaw = turn_to(v->yaw, dp < 12.0f ? atan2f(pl.x - v->x, pl.z - v->z) : PI_F, 3.0f * dt);
                 skin_play(&v->sa, CLIP_FOLD, 0, 1.0f);
             }
-        } else if (v->guard && guard_update(v, m, dt)) {
-            /* lutando: nada de ronda nem acenos */
         } else {
         {
             /* o jogador chegou perto (parado no lugar): acena */
@@ -6035,6 +6016,8 @@ void game_update(const Input *in, float dt)
     }
 #endif
     plat_where_game = "JOGADOR";
+    cap_barreira_tocou = 0;
+    if (cap_barreira_aviso_t > 0.0f) cap_barreira_aviso_t -= dt;
     { float frame_ox, frame_oz;   /* onde o heroi comecou o quadro (barreira do guarda) */
     { float ox = pl.x, oz = pl.z; escala = preso.fase == 2; barrou = 0; update_player(in, pressed, dt); escala = 0; preso_confere(ox, oz, stk_len, dt); cap1_barreira(ox, oz); frame_ox = ox; frame_oz = oz; }
 #ifdef HOST_BUILD
@@ -6049,13 +6032,16 @@ void game_update(const Input *in, float dt)
     }
     villagers_update(dt);
     cap1_barreira(frame_ox, frame_oz);   /* o corpo do guarda tambem nao empurra para dentro */
-    if (quest == 0 && cap_origem < 0 && (dist2d(pl.x, pl.z, vil[5].x, vil[5].z) < 4.3f ||
-        (dist2d(pl.x, pl.z, VILLAGE_X, VILLAGE_Z) < CAP1_GATE_R + 0.4f && dist2d(pl.x, pl.z, vil[5].x, vil[5].z) < 8.5f))) {
-        /* a cena para frente a frente com o guarda: comeca o interrogatorio.
-           Quem encosta na barreira por outro lado tambem e interrogado quando
-           o guarda chega perto (ex.: pelo sul, com a taverna entre os dois) */
+    if (quest == 0 && cap_origem < 0 && dist2d(pl.x, pl.z, vil[5].x, vil[5].z) < 4.3f) {
+        /* a cena para frente a frente com o guarda: comeca o interrogatorio */
         cap1_torvald_trecho(0);
         return;
+    }
+    if (cap_barreira_tocou && cap_barreira_aviso_t <= 0.0f) {
+        /* tentou entrar contornando: o guarda fica parado no posto dele, e o
+           aviso manda o viajante falar com ele na entrada norte */
+        notice_show("FALE COM TORVALD NO PORTÃO NORTE");
+        cap_barreira_aviso_t = 5.0f;
     }
     if ((pressed & BTN_CROSS) && !cross_dodge) {
         int c = near_chest(), v = near_villager();
