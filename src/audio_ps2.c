@@ -126,6 +126,15 @@ void audio_sfx(int id, int vol, int pan)
     if (ch >= 0) audsrv_adpcm_set_volume_and_pan(ch, vol, pan);
 }
 
+/* voz de dialogo num canal fixo: a fala nova corta a anterior, sem sobrepor */
+#define VOICE_CH 23
+void audio_voice(int id)
+{
+    if (!ok || id < 0 || id >= SFX_COUNT || !sfx_loaded[id]) return;
+    if (audsrv_ch_play_adpcm(VOICE_CH, &sfx[id]) >= 0)
+        audsrv_adpcm_set_volume_and_pan(VOICE_CH, 100, 0);
+}
+
 void audio_music(int mus) { if (mus >= -1 && mus < MUS_COUNT) want_mus = mus; }
 
 void audio_music_volume(int vol) { music_vol = vol < 0 ? 0 : vol > 100 ? 100 : vol; }

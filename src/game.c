@@ -761,6 +761,7 @@ static float npc_x, npc_z, npc_yaw;
 /* dialogo */
 static const char *dlg_lines[6];
 static int dlg_n, dlg_i, dlg_after;
+static int dlg_voice[6];   /* voz de cada fala (SFX_VOZ_*), -1 = sem voz; so o Torvald tem voz por enquanto */
 /* escolha na conversa (perguntas do Torvald): opcoes na ultima fala do trecho */
 static const char *dlg_opts[3];
 static int dlg_opt_n, dlg_opt_sel, dlg_opt_id;   /* id: qual pergunta (0..2) */
@@ -1332,6 +1333,7 @@ static void dialog_start(int after)
     float tx = dlg_who >= 0 ? vil_px(dlg_who) : npc_x, tz = dlg_who >= 0 ? vil_pz(dlg_who) : npc_z;
     dlg_i = 0;
     dlg_after = after;
+    if (dlg_who != 5) { int i; for (i = 0; i < 6; i++) dlg_voice[i] = -1; }
     state = ST_DIALOG;
     talk_begin(dlg_lines[0]);
     pl.yaw = atan2f(tx - pl.x, tz - pl.z);
@@ -1400,6 +1402,12 @@ static const char *const cap1_reacoes[3][3] = {
       "Justo. Mas o inverno aqui muda a cabeça de muita gente.",
       "Pelo menos não mente. Já é mais que a maioria." }
 };
+static const int cap1_perguntas_voz[3] = { SFX_VOZ_TORV_03, SFX_VOZ_TORV_10, SFX_VOZ_TORV_17 };
+static const int cap1_reacoes_voz[3][3] = {
+    { SFX_VOZ_TORV_07, SFX_VOZ_TORV_08, SFX_VOZ_TORV_09 },
+    { SFX_VOZ_TORV_14, SFX_VOZ_TORV_15, SFX_VOZ_TORV_16 },
+    { SFX_VOZ_TORV_21, SFX_VOZ_TORV_22, SFX_VOZ_TORV_23 }
+};
 /* trecho 0 = abertura + pergunta 1; 1/2 = reacao + pergunta seguinte; 3 = reacao + deixa para o Bjorn */
 static void cap1_torvald_trecho(int trecho)
 {
@@ -1410,17 +1418,22 @@ static void cap1_torvald_trecho(int trecho)
         dlg_lines[0] = "Alto. Não estamos recebendo estranhos de braços abertos.";
         dlg_lines[1] = "E o que um viajante procura aqui, tão longe de tudo?";
         dlg_lines[2] = cap1_perguntas[0];
+        dlg_voice[0] = SFX_VOZ_TORV_01; dlg_voice[1] = SFX_VOZ_TORV_02; dlg_voice[2] = cap1_perguntas_voz[0];
         dlg_n = 3;
     } else if (trecho < 3) {
         int resp = trecho == 1 ? cap_origem : cap_espada;
         dlg_lines[0] = cap1_reacoes[trecho - 1][resp < 0 ? 0 : resp];
         dlg_lines[1] = cap1_perguntas[trecho];
+        dlg_voice[0] = cap1_reacoes_voz[trecho - 1][resp < 0 ? 0 : resp];
+        dlg_voice[1] = cap1_perguntas_voz[trecho];
         dlg_n = 2;
     } else {
         dlg_lines[0] = cap1_reacoes[2][cap_intencao < 0 ? 0 : cap_intencao];
         dlg_lines[1] = "Ouça. Os lobos desceram da mata e estão pegando o gado, semana passada quase pegaram um menino.";
         dlg_lines[2] = "Fala com o Bjorn, o ancião. A casa dele é ali adiante. Ele explica melhor e paga quem resolver.";
         dlg_lines[3] = "E viajante... bem-vindo a Pedrafria. Não morra no primeiro dia.";
+        dlg_voice[0] = cap1_reacoes_voz[2][cap_intencao < 0 ? 0 : cap_intencao];
+        dlg_voice[1] = SFX_VOZ_TORV_24; dlg_voice[2] = SFX_VOZ_TORV_25; dlg_voice[3] = SFX_VOZ_TORV_26;
         dlg_n = 4;
     }
     if (trecho < 3) {
@@ -4569,11 +4582,20 @@ static int npc_blinking(void)
 }
 
 /* fala de dialogo: o tempo de boca mexendo vem do tamanho do texto */
+/* duracao de cada fala gravada do Torvald (ordem do pacote, a partir de SFX_VOZ_TORV_01) */
+static const float voz_torv_dur[23] = {
+    4.72f, 4.23f, 1.37f, 4.78f, 4.79f, 5.76f, 3.36f, 4.03f, 1.66f, 6.07f, 2.93f,
+    5.24f, 4.73f, 2.89f, 7.47f, 6.92f, 5.16f, 7.22f, 6.53f, 6.30f, 5.48f, 4.39f, 4.17f
+};
 static void talk_begin(const char *line)
 {
     float t = line ? (float)strlen(line) * 0.05f : 1.0f;
     if (t < 1.0f) t = 1.0f;
     if (t > 5.0f) t = 5.0f;
+    if (dlg_who == 5 && dlg_i >= 0 && dlg_i < 6 && dlg_voice[dlg_i] >= SFX_VOZ_TORV_01) {
+        audio_voice(dlg_voice[dlg_i]);
+        t = voz_torv_dur[dlg_voice[dlg_i] - SFX_VOZ_TORV_01];
+    }
     if (dlg_who >= 0) vil[dlg_who].talk_t = t;
     else npc_talk_t = t;
 }
@@ -5597,11 +5619,12 @@ static void talk_villager(int i)
             dlg_lines[0] = "Veio para o treino, é? Boa. Pega esse escudo e presta atenção: lobo cerca, gente cerca pior.";
             dlg_lines[1] = "Guarda alta, passo curto, e nunca vira as costas para a matilha. De novo. E de novo.";
             dlg_lines[2] = "Pronto. Não é um guerreiro ainda, mas já não é presa fácil. Pedrafria agradece.";
+            dlg_voice[0] = SFX_VOZ_TORV_27; dlg_voice[1] = SFX_VOZ_TORV_28; dlg_voice[2] = SFX_VOZ_TORV_29;
             dlg_n = 3; dialog_start(62); return;
         }
-        if (quest >= 5) dlg_lines[0] = "Os mortos voltaram a dormir. Pedrafria lhe deve muito.";
-        else dlg_lines[0] = k % 2 ? "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."
-                                  : "Fique atento, viajante. Eu vigio as estradas e a mata.";
+        if (quest >= 5) { dlg_lines[0] = "Os mortos voltaram a dormir. Pedrafria lhe deve muito."; dlg_voice[0] = SFX_VOZ_TORV_32; }
+        else if (k % 2) { dlg_lines[0] = "Se ouvir uivos à noite, tranque a porta. Os lobos estão mais ousados."; dlg_voice[0] = SFX_VOZ_TORV_30; }
+        else { dlg_lines[0] = "Fique atento, viajante. Eu vigio as estradas e a mata."; dlg_voice[0] = SFX_VOZ_TORV_31; }
         dlg_n = 1;
         break;
     }
