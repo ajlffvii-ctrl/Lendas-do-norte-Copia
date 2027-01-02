@@ -395,7 +395,7 @@ static const Item items[N_ITEMS] = {
     { "CAPUZ DE COURO", EQ_HOOD, 0, 0, {0, 0, 0}, 0, 0, 4, "Manto curto e duas fivelas. Serve com qualquer traje" },
     { "VESTIDO AZUL", EQ_ARMOR, HP_OF_P2, pal_natural, {0, 0, 0}, 0, 0, 14, "Corpete de cadarço sobre camisa de linho e saia franzida até o pé" },
     { "VESTIDO DE CAMPONESA", EQ_ARMOR, HP_OF_P2, pal_natural, {0, 0, 0}, 0, 0, 18, "Corpete roxo, avental de bolso, duas saias e botas de couro" },
-    { "COURO DA MATILHA", EQ_QUEST, 0, 0, {0, 0, 0}, 0, 0, 0, "Couro dos oito lobos e do lobo maior. Leve ao ferreiro Ulf" },
+    { "COURO DA MATILHA", EQ_QUEST, 0, 0, {0, 0, 0}, 0, 0, 0, "Couro dos oito lobos e de Garm. Leve ao ferreiro Ulf" },
 };
 static int item_dela(int it) { return it == IT_VESTIDO_AZUL || it == IT_VESTIDO_CAMPO; }
 /* roupa (outfit.h) de cada item de vestir; OUTFIT_COUNT = de baixo; dai em diante os vestidos */
@@ -1390,7 +1390,7 @@ static void cap1_surge_chefe(void)
         e->yaw = atan2f(pl.x - e->x, pl.z - e->z);
         skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
     }
-    for (i = 0; i < n_en; i++) if (en[i].fl & EF_CHEFE_LOBO) boss_cut_start(i, "LOBO MAIOR");
+    for (i = 0; i < n_en; i++) if (en[i].fl & EF_CHEFE_LOBO) boss_cut_start(i, "GARM, O CÃO DO NORTE");
 }
 
 /* Torvald barra o viajante na entrada: tres perguntas, respostas guardadas.
@@ -1664,7 +1664,7 @@ static const char *objective(void)
     switch (quest) {
     case 0: return cap_origem < 0 ? "Fale com Torvald na entrada" : "Fale com Bjorn na vila";
     case 1:
-        if (cap_chefe == 1) return "Derrote o lobo maior";
+        if (cap_chefe == 1) return "Derrote Garm, o Cão do Norte";
         sprintf(buf, "Cace os lobos (%d/%d)", wolves_killed, CAP1_LOBOS); return buf;
     case 2: return cap_couro == 1 ? "Leve o couro ao ferreiro Ulf" : "Volte e fale com Bjorn";
     case 3:
@@ -2160,7 +2160,7 @@ static void enemy_damage(Enemy *e, float dmg, float kx, float kz)
         else if (e->fl & EF_CHEFE_LOBO) {
             cap_chefe = 2;
             pl.gold += 40;
-            msg_push("LOBO MAIOR ABATIDO  +40 OURO");
+            msg_push("GARM ABATIDO  +40 OURO");
             gain_xp(60);
             if (quest == 1) { quest = 2; notice_show("MATILHA DERROTADA! VOLTE A BJORN"); }
         } else {
