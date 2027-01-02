@@ -43,6 +43,10 @@ static audsrv_adpcm_t sfx[SFX_COUNT];
 static int sfx_loaded[SFX_COUNT];
 static unsigned int mus_lsn[MUS_COUNT], mus_size[MUS_COUNT];
 static int rd_busy, rd_stream, rd_gen, rd_bytes;   /* leitura em andamento */
+static int rd_age, revive_t;                       /* quadros esperando o disco / ate reviver faixa morta */
+/* ganho por faixa: combate e chefe sao as mais baixas do pacote e sumiam atras
+   dos efeitos; sobem aqui sem precisar regravar os arquivos */
+static const float mus_gain[MUS_COUNT] = { 1.0f, 1.0f, 1.7f, 1.5f };
 static int rd_kind;                                /* 0 = musica, 1 = voz */
 /* vozes de dialogo: ficam no SONS.PAK no disco (nao cabem na SPU2); a fala e lida
    sob demanda e misturada ao fluxo PCM da musica, decodificando o ADPCM na EE */
@@ -212,8 +216,8 @@ static void mix(int bytes)
         have = ring_used(s) & ~3;
         m = have < bytes ? have / 4 : n;
         if (m < n && s->reading) underruns++;
-        g0 = g0 * mv >> 8;
-        g1 = g1 * mv >> 8;
+        g0 = (int)(g0 * mv * mus_gain[s->mus]) >> 8;
+        g1 = (int)(g1 * mv * mus_gain[s->mus]) >> 8;
         rp = s->rpos % RING;
         for (i = 0; i < m; i++) {
             const short *src = (const short *)(s->ring + rp);
@@ -256,7 +260,10 @@ void audio_update(void)
     /* troca de faixa: a nova entra no outro lugar; a antiga para de ler e some com o que tem na memoria */
     if (want_mus != st[active].mus) {
         Stream *o = &st[active], *n = &st[active ^ 1];
-        o->target = 0.0f;
+        /* a antiga so comeca a sumir quando a nova ja tem som na memoria:
+           antes ela apagava na hora e a nova ainda estava lendo do disco,
+           deixando um buraco de silencio a cada troca */
+        if (want_mus < 0) o->target = 0.0f;
         o->reading = 0;
         n->mus = want_mus;
         n->wpos = n->rpos = 0;
@@ -270,6 +277,8 @@ void audio_update(void)
         active ^= 1;
     }
 
+    if (st[active].ready && st[active ^ 1].mus >= 0) st[active ^ 1].target = 0.0f;
+
     /* entrega ao audsrv exatamente o espaco livre dele */
     avail = audsrv_available();
     if (avail >= 2048) {
@@ -281,8 +290,14 @@ void audio_update(void)
 
     /* leitura do disco em segundo plano: confere se a anterior acabou; se nao ha nenhuma, pede a proxima */
     if (rd_busy) {
-        if (sceCdSync(1) != 0) return;                    /* ainda lendo */
+        if (sceCdSync(1) != 0) {                          /* ainda lendo */
+            /* leitura que nunca termina (emulador): sem isto o anel seca e a
+               musica some de vez, so os efeitos continuam */
+            if (++rd_age > 240) { sceCdStop(); rd_busy = 0; rd_age = 0; }
+            else return;
+        } else {
         rd_busy = 0;
+        rd_age = 0;
         if (rd_kind == 1) {                               /* chegou a fala pedida */
             if (sceCdGetError() == 0 && rd_gen == voz_gen) {
                 InvalidDCache(voz_buf, voz_buf + VOZ_BUF - 1);
@@ -309,6 +324,7 @@ void audio_update(void)
             if (s->pos >= mus_size[s->mus]) s->pos = 0;      /* fim: volta ao comeco (laco) */
         }
         }
+        }
     }
     /* a voz tem prioridade no disco; a musica tem ~1 s de reserva no anel */
     if (!rd_busy && voz_want >= 0) {
@@ -317,6 +333,7 @@ void audio_update(void)
         SyncDCache(voz_buf, voz_buf + VOZ_BUF - 1);
         if (sceCdRead(pak_lsn + off / 2048, nsec, voz_buf, &rd_mode)) {
             rd_busy = 1;
+            rd_age = 0;
             rd_kind = 1;
             rd_gen = voz_gen;
             voz_want = -1;
@@ -324,6 +341,13 @@ void audio_update(void)
         return;
     }
     s = &st[active];
+    /* faixa que desistiu de ler (disco recusando) tenta de novo a cada ~3 s,
+       em vez de ficar muda ate a proxima troca de musica */
+    if (s->mus >= 0 && !s->reading && mus_size[s->mus] > 0 && ++revive_t > 180) {
+        revive_t = 0;
+        s->fails = 0;
+        s->reading = 1;
+    }
     if (s->reading && s->mus >= 0 && RING - ring_used(s) >= READ_STEP) {
         unsigned int left = mus_size[s->mus] - s->pos, nsec;
         rd_bytes = left < READ_STEP ? (int)left & ~3 : READ_STEP;
@@ -331,6 +355,7 @@ void audio_update(void)
         SyncDCache(rdbuf, rdbuf + READ_STEP - 1);
         if (rd_bytes > 0 && sceCdRead(mus_lsn[s->mus] + s->pos / 2048, nsec, rdbuf, &rd_mode)) {
             rd_busy = 1;
+            rd_age = 0;
             rd_kind = 0;
             rd_stream = active;
             rd_gen = s->gen;

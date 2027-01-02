@@ -998,8 +998,11 @@ static void chase_step(Enemy *e, float dx, float dz, float d, float step, float 
 {
     float ux = dx / d, uz = dz / d, ox = e->x, oz = e->z, mx, mz;
     if (e->side_t > 0.0f) {
-        float vx = ux * 0.2f + uz * 0.98f * e->side, vz = uz * 0.2f - ux * 0.98f * e->side;
-        ux = vx; uz = vz;
+        /* contorna sem deixar de avancar: antes era quase so de lado (0,98) por ate
+           0,95 s e redisparava a cada arvore da mata, entao o bicho corria de lado
+           em circulo em volta do heroi em vez de fechar para morder */
+        float vx = ux * 0.65f + uz * 0.75f * e->side, vz = uz * 0.65f - ux * 0.75f * e->side, vl = sqrtf(vx * vx + vz * vz);
+        ux = vx / vl; uz = vz / vl;
         e->side_t -= dt;
         e->yaw = turn_to(e->yaw, atan2f(ux, uz), 9.0f * dt);
     }
@@ -1007,12 +1010,11 @@ static void chase_step(Enemy *e, float dx, float dz, float d, float step, float 
     mx = e->x - ox; mz = e->z - oz;
     if (mx * mx + mz * mz < step * step * 0.2f) {
         e->stuck += dt;
-        if (e->stuck > 0.12f) {
+        if (e->stuck > 0.25f && e->side_t <= 0.0f) {
             float c = mx * uz - mz * ux;             /* para que lado o obstaculo ja empurrava */
             e->stuck = 0.0f;
-            if (e->side_t > 0.0f) e->side = -e->side;
-            else e->side = fabsf(c) > step * 0.05f ? (c > 0.0f ? 1.0f : -1.0f) : ernd() < 0.5f ? 1.0f : -1.0f;
-            e->side_t = 0.45f + ernd() * 0.5f;
+            e->side = fabsf(c) > step * 0.05f ? (c > 0.0f ? 1.0f : -1.0f) : ernd() < 0.5f ? 1.0f : -1.0f;
+            e->side_t = 0.30f + ernd() * 0.25f;
         }
     } else if (e->stuck > 0.0f) e->stuck -= dt * 0.5f;
 }
@@ -3642,6 +3644,11 @@ static void enemy_fight(Enemy *e, int i, float d, float dx, float dz, float dmg,
     if (d > anel + (livre ? 0.0f : 0.5f)) {
         chase_step(e, dx, dz, d, spd * dt, dt);
         e->move = 1.0f;
+    } else if (!hum && d > perto * 0.62f) {
+        /* morto-vivo (e o chefe) esperando a recarga: avanca devagar em vez de
+           ficar parado olhando, que parecia travado */
+        chase_step(e, dx, dz, d, spd * 0.42f * dt, dt);
+        e->move = 0.4f;
     } else if (hum) {                                        /* rodeia de lado, medindo a distancia */
         float ux = dx / d, uz = dz / d, rad = d < anel - 0.5f ? -1.1f : 0.0f, v = 1.25f;
         e->orbit_t -= dt;
@@ -3758,12 +3765,12 @@ static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float s
             float ux = d > 0.9f + kinds[e->type].body * 0.6f ? e->atk_k : 0.0f;
             move_body(&e->x, &e->z, s * ux * dt, c * ux * dt, kinds[e->type].body);
         }
-        if (e->atk_anim < dt * 1.5f && !e->foe) { e->orbit_t = e->type == EN_WOLF ? 0.9f + ernd() * 1.0f : 0.5f + ernd() * 0.5f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
+        if (e->atk_anim < dt * 1.5f && !e->foe) { e->orbit_t = e->type == EN_WOLF ? 0.5f + ernd() * 0.5f : 0.5f + ernd() * 0.5f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
         return;
     }
     if (e->orbit_t > 0.0f && !e->foe && d < 7.0f) {          /* se afasta em curva */
         float R = e->type == EN_WOLF ? 4.2f : 3.6f, k = clampf((d - R) * 0.7f, -1.0f, 1.0f), ux = dx / d, uz = dz / d, vx, vz, vl, v = spd * (e->type == EN_WOLF ? 0.72f : 0.4f);
-        vx = uz * e->orbit + ux * k; vz = -ux * e->orbit + uz * k;
+        vx = uz * e->orbit * 0.8f + ux * k; vz = -ux * e->orbit * 0.8f + uz * k;
         vl = sqrtf(vx * vx + vz * vz) + 1e-4f;
         e->orbit_t -= dt;
         e->yaw = turn_to(e->yaw, atan2f(vx, vz), 8.0f * dt);
@@ -3917,8 +3924,12 @@ static void update_enemies(float dt)
         if (state == ST_PLAY && d < aggro_r && !is_animal(e->type)) e->aggro = 1;
         if (e->foe) e->aggro = 1;
         if (state != ST_PLAY && state != ST_DIALOG) e->aggro = 0;
-        /* longe de casa ou do jogador desiste (atingido por flecha: persegue mais longe) */
-        if (dist2d(e->x, e->z, e->homex, e->homez) > (e->alert > 0.0f ? 70.0f : 34.0f)) e->aggro = 0;
+        /* longe de casa E do jogador desiste (atingido por flecha: persegue mais longe).
+           Antes bastava passar de 34 m de casa para largar a briga no meio dela, voltar
+           correndo e agarrar de novo: o bicho circulava o heroi sem nunca fechar.
+           Chefe e matilha da missao nao largam a briga por distancia de casa. */
+        if (!e->boss && !(e->fl & EF_CAP1) && d > aggro_r &&
+            dist2d(e->x, e->z, e->homex, e->homez) > (e->alert > 0.0f ? 70.0f : 34.0f)) e->aggro = 0;
         if (d > (e->alert > 0.0f ? 60.0f : aggro_r * 2.2f)) e->aggro = 0;
         if (!e->aggro) { e->foe = 0; e->aim_t = 0.0f; }
         if (e->type == EN_BANDIT && e->look == 1) archer_bow(e, d, dt);
@@ -6147,22 +6158,26 @@ void game_update(const Input *in, float dt)
            A da vila so entra depois que o nome dela aparece na tela (mus_vila_on);
            aproximando, continua a de exploracao. Na cena de chegada e no
            interrogatorio nao ha musica nenhuma, so os passos do heroi. */
-        static float combat_hold;
+        static float combat_hold, boss_hold;
         int boss = 0, fight = 0, m;
         for (i = 0; i < n_en; i++) {
             const Enemy *e = &en[i];
             if (!e->alive || !e->aggro || e->foe) continue;
-            if (dist2d(e->x, e->z, pl.x, pl.z) > 26.0f) continue;
+            if (dist2d(e->x, e->z, pl.x, pl.z) > 30.0f) continue;
             fight = 1;
-            if (e->boss) boss = 1;
+            if (e->boss || (e->fl & EF_CHEFE_LOBO)) boss = 1;
         }
-        if (fight && state == ST_PLAY) combat_hold = 5.0f;
-        for (i = 0; i < n_en; i++) if ((en[i].fl & EF_CHEFE_LOBO) && en[i].alive && en[i].aggro && dist2d(en[i].x, en[i].z, pl.x, pl.z) <= 26.0f) boss = 1;
+        /* a espera depois da luta e uma so por quadro: antes o desconto estava
+           dentro do laco dos inimigos e os 5 s sumiam em dois quadros, com a
+           musica trocando sem parar e nunca saindo do fade (baixa e falhando) */
+        if (fight && state == ST_PLAY) combat_hold = 8.0f;
         else if (combat_hold > 0.0f) combat_hold -= dt;
+        if (boss && state == ST_PLAY) boss_hold = 8.0f;
+        else if (boss_hold > 0.0f) boss_hold -= dt;
         if (world_village_dist(pl.x, pl.z) > 45.0f) mus_vila_on = 0;   /* saiu de perto: a proxima entrada mostra o nome de novo */
         if (state == ST_TITLE || state == ST_CREATE) m = MUS_VILA;
         else if (!mus_liberada) m = MUS_NENHUMA;
-        else if ((boss || cem_st == CS_TREMOR) && state == ST_PLAY) m = MUS_CHEFE;
+        else if ((boss_hold > 0.0f || cem_st == CS_TREMOR) && state == ST_PLAY) m = MUS_CHEFE;
         else if (combat_hold > 0.0f) m = MUS_COMBATE;
         else m = mus_vila_on && world_village_dist(pl.x, pl.z) < 40.0f ? MUS_VILA : MUS_EXPLORA;
         audio_music(m);
