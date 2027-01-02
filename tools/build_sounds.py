@@ -237,6 +237,9 @@ def main():
         data = open(out, "rb").read()
         blobs.append((name, data))
     grava(root, proprios(blobs, adpenc, tmp))
+    # ATENCAO: as trilhas atuais de assets/som/musica/ sao composicoes proprias
+    # (instrumentos reais VSCO 2 CE CC0 + coro epic-choir CC BY, ver README).
+    # Rodar isto com as fontes antigas sobrescreve as quatro com as trilhas velhas.
     for mid, rel, lufs in MUSIC:
         out = os.path.join(root, "assets/som/musica", mid.lower() + ".ogg")
         dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",

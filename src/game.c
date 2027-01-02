@@ -754,6 +754,9 @@ static float destino_x, destino_z;
 static const int sq_need[N_SQ] = { 1, 4, 3 };
 static const int sq_giver[N_SQ] = { 6, 8, 11 };     /* ERIK, LEIF e YRSA (ordem de villagers_init) */
 static int cur_place = -1;                           /* lugar com nome onde o jogador esta */
+static int mus_vila_on;                              /* o nome da vila ja apareceu nesta entrada: so entao entra a musica da vila */
+static int mus_liberada = 1;                         /* cena de chegada + interrogatorio: silencio, so os passos (ver cutscene_start) */
+static int placa_pedrafria;                          /* liberado pelo Torvald: o nome PEDRAFRIA aparece ao entrar na praca */
 static void save_probe(void);
 
 /* NPC */
@@ -1595,6 +1598,8 @@ static void dialog_finished(void)
         notice_show("NOVA MISSÃO: LOBOS DA MATA");
         break;
     case 61:   /* Torvald liberou o viajante e fica parado no posto dele */
+        mus_liberada = 1;          /* o jogo comeca: entra a musica de exploracao */
+        placa_pedrafria = 1;       /* o nome PEDRAFRIA (e a musica da vila) vem ao entrar na praca */
         notice_show("FALE COM BJORN EM PEDRAFRIA");
         break;
     case 62:   /* treino com o Torvald (so para quem mal sabe se defender) */
@@ -1920,6 +1925,8 @@ static int game_load(void)
     cam_yaw = pl.yaw; cam_pitch = 0.2f;
     state = ST_PLAY;
     cur_place = world_place_at(pl.x, pl.z);
+    mus_liberada = 1; placa_pedrafria = 0;
+    mus_vila_on = cur_place >= 0 && cur_place < 4;
     notice_show(cur_place >= 0 ? world_place_name(cur_place) : "JOGO CARREGADO");
     return 1;
 }
@@ -5687,8 +5694,8 @@ static void som_dos_passos(float dt)
     f = pl_sa.t / skin_clip_len(hero_model(), pl_sa.clip);
     a = antes - pisa[g]; a -= floorf(a); b = f - pisa[g]; b -= floorf(b);
     antes = f;
-    if (!veio || state != ST_PLAY || !pl.onground || pl.y <= W_WATER - 0.2f || pl_sa.legs_w > 0.5f || desde < 0.17f) return;
-    if (a - b > 0.5f || (a < 0.5f && b >= 0.5f && b < 0.8f)) { desde = 0.0f; audio_sfx(SFX_PASSO1 + (n++ & 3), pl.sprinting ? 55 : 38, 0); }
+    if (!veio || (state != ST_PLAY && state != ST_CUT) || !pl.onground || pl.y <= W_WATER - 0.2f || pl_sa.legs_w > 0.5f || desde < 0.17f) return;
+    if (a - b > 0.5f || (a < 0.5f && b >= 0.5f && b < 0.8f)) { desde = 0.0f; audio_sfx(SFX_PASSO1 + (n++ & 3), state == ST_CUT ? 55 : pl.sprinting ? 55 : 38, 0); }
 }
 
 /* o corpo acompanha a corrida: joga-se para a frente ao arrancar, segura para tras ao parar e cai para dentro nas curvas. E uma mola, entao
@@ -5966,6 +5973,7 @@ static void cutscene_end(int natural)
         cap1_torvald_trecho(0);
         return;
     }
+    mus_liberada = 1; mus_vila_on = 1;
     notice_show("PEDRAFRIA");
     state = ST_PLAY;
 }
@@ -5976,6 +5984,8 @@ static void cutscene_start(void)
     if (getenv("SEMCUT")) { cutscene_end(2); return; }     /* testes: direto para o jogo, sem cena nem interrogatorio */
 #endif
     cut_t = 0.0f;
+    mus_liberada = 0; mus_vila_on = 0; placa_pedrafria = 0;   /* sem musica na cena nem no interrogatorio: so os passos */
+    pl.onground = 1;
     road_at(0, CUT_S_INI, &pl.x, &pl.z, &dx, &dz);
     pl.y = world_height(pl.x, pl.z);
     pl.yaw = atan2f(-dx, -dz);          /* a estrada 0 sai da vila: ele vem no sentido contrario */
@@ -6133,7 +6143,10 @@ void game_update(const Input *in, float dt)
 #endif
     plat_where_game = "ANIMACAO";
     if (state != ST_PAUSE && state != ST_MAPA) { animate(dt); update_cloth(dt); }     /* pausa: a cena fica parada atras do menu */
-    {   /* musica: chefe > combate (fica 5 s depois da luta) > vila > exploracao */
+    {   /* musica: chefe > combate (fica 5 s depois da luta) > vila > exploracao.
+           A da vila so entra depois que o nome dela aparece na tela (mus_vila_on);
+           aproximando, continua a de exploracao. Na cena de chegada e no
+           interrogatorio nao ha musica nenhuma, so os passos do heroi. */
         static float combat_hold;
         int boss = 0, fight = 0, m;
         for (i = 0; i < n_en; i++) {
@@ -6146,10 +6159,12 @@ void game_update(const Input *in, float dt)
         if (fight && state == ST_PLAY) combat_hold = 5.0f;
         for (i = 0; i < n_en; i++) if ((en[i].fl & EF_CHEFE_LOBO) && en[i].alive && en[i].aggro && dist2d(en[i].x, en[i].z, pl.x, pl.z) <= 26.0f) boss = 1;
         else if (combat_hold > 0.0f) combat_hold -= dt;
-        if (state == ST_TITLE || state == ST_CREATE || state == ST_CUT) m = MUS_VILA;
+        if (world_village_dist(pl.x, pl.z) > 45.0f) mus_vila_on = 0;   /* saiu de perto: a proxima entrada mostra o nome de novo */
+        if (state == ST_TITLE || state == ST_CREATE) m = MUS_VILA;
+        else if (!mus_liberada) m = MUS_NENHUMA;
         else if ((boss || cem_st == CS_TREMOR) && state == ST_PLAY) m = MUS_CHEFE;
         else if (combat_hold > 0.0f) m = MUS_COMBATE;
-        else m = world_village_dist(pl.x, pl.z) < 90.0f ? MUS_VILA : MUS_EXPLORA;
+        else m = mus_vila_on && world_village_dist(pl.x, pl.z) < 40.0f ? MUS_VILA : MUS_EXPLORA;
         audio_music(m);
     }
 
@@ -6262,10 +6277,20 @@ void game_update(const Input *in, float dt)
 #endif
     if (state != ST_PLAY) return;
 
-    {   /* entrou numa vila (ou no cemiterio): mostra o nome */
+    {   /* entrou numa vila (ou no cemiterio): mostra o nome; so depois disso entra a musica da vila */
         int pp = world_place_at(pl.x, pl.z);
-        if (pp != cur_place) { if (pp >= 0) notice_show(world_place_name(pp)); cur_place = pp; }
+        if (pp != cur_place) {
+            if (pp >= 0) notice_show(world_place_name(pp));
+            mus_vila_on = pp >= 0 && pp < 4;
+            if (pp == 0) placa_pedrafria = 0;
+            cur_place = pp;
+        }
         lugares_descobre();
+        if (placa_pedrafria && dist2d(pl.x, pl.z, VILLAGE_X, VILLAGE_Z) < 12.0f) {
+            placa_pedrafria = 0;
+            notice_show("PEDRAFRIA");
+            mus_vila_on = 1;
+        }
     }
     villagers_update(dt);
     cap1_barreira(frame_ox, frame_oz);   /* o corpo do guarda tambem nao empurra para dentro */

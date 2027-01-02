@@ -612,12 +612,15 @@ do console; no simulador de PC vira o arquivo `lendas_save.bin` (ou o de `SAVEFI
 
 ## Som
 
-Músicas e efeitos, todos **CC0** (domínio público), vindos do [OpenGameArt](https://opengameart.org) — obrigado aos autores!
-
-- **Músicas**: *Medieval: Harvest Season* (vila), *Medieval: Exploration* (fora da vila) e *Medieval: Battle* (combate),
-  de **RandomMind**; *The Boss Approaches* (versão sem guitarras, chefes), de **Umplix**. Tocam em streaming do disco
-  (`SOM/*.PCM`, 22050 Hz estéreo) com troca suave entre faixas: chefe > combate (segue 5 s depois da luta) > vila
-  (até 90 m de uma vila) > exploração.
+- **Músicas** (vila, exploração, combate e chefe): composições próprias do jogo, montadas com instrumentos reais
+  gravados nota a nota da **VSCO 2 Community Edition** (Versilian Studios, licença **CC0** —
+  https://github.com/sgossner/VSCO-2-CE): cordas, harpa, flauta, trompa, trombone, tuba, tímpanos e bumbo.
+  O coro grave da trilha do chefe usa samples do **epic-choir**, derivados do VocalSet:
+  *Choir samples derived from VocalSet (Wilkins, Seetharaman, Wahl, Pardo 2018), CC BY 4.0*
+  (https://github.com/thepok/epic-choir). Tocam em streaming do disco (`SOM/*.PCM`, 22050 Hz estéreo) com troca
+  suave entre faixas: chefe > combate (segue 5 s depois da luta) > vila > exploração. A música da vila só entra
+  depois que o nome dela aparece na tela; aproximando, continua a de exploração. Na cena de chegada e no
+  interrogatório do guarda não há música, só os passos do herói.
 - **Efeitos** (`SOM/SONS.PAK`, ADPCM do SPU2): passos *Fantozzi's Footsteps* (qubodup), espada e escudo
   *20 Sword Sound Effects* e *10 Impact/Shield Blocks* (StarNinjas), golpes *37 hits/punches* (qubodup), voz do herói
   *Voice Clip Pack - Male Adventurer RPG* (wolfwoot) e da heroína *Female RPG Voice Starter Pack* (cicifyre),

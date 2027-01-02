@@ -236,7 +236,7 @@ static void lugares_descobre(void)
         const Lugar *l = &lugares[i];
         unsigned b = 1u << i;
         if ((lugar_ido & b) || dist2d(pl.x, pl.z, l->x, l->z) > l->raio) continue;
-        if (!(lugar_visto & b)) { notice_show(l->nome); msg_push("Novo lugar no mapa"); }
+        if (!(lugar_visto & b)) { notice_show(l->nome); msg_push("Novo lugar no mapa"); if (l->tipo == LG_VILA) mus_vila_on = 1; }
         lugar_visto |= b; lugar_ido |= b;
     }
 }
@@ -265,6 +265,7 @@ static void viaja(int i)
     pl.yaw = cam_yaw = atan2f(l->x - x, l->z - z); cam_pitch = 0.16f;
     for (k = 0; k < n_en; k++) { en[k].aggro = 0; if (en[k].alive && !en[k].boss) en[k].hp = en[k].maxhp; }
     cur_place = world_place_at(x, z);
+    mus_vila_on = 0;   /* a musica da vila so entra na chegada, depois do nome na tela */
     viagem_l = i; viagem_t = 0.0f;
     carta_fecha(ST_VIAGEM);
 }
@@ -277,6 +278,7 @@ static void update_viagem(float dt)
     villagers_update(dt);
     if (viagem_t < VIAGEM_ESCURO + 0.55f) return;
     state = ST_PLAY;
+    if (lugares[viagem_l].tipo == LG_VILA) mus_vila_on = 1;
     notice_show(lugares[viagem_l].nome);
 }
 static void draw_viagem(void)
