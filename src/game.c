@@ -204,7 +204,8 @@ typedef struct {
 /* EF_HOME: nasce de novo em casa; EF_NIGHT: draugr da noite; EF_CEM: morto do cemiterio; EF_SLEEP: enterrado ate o jogador chegar perto;
    EF_AMBIENT: animal silvestre ambiente (vaga reutilizavel perto do heroi, ver ambient_animals) */
 enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_AMBIENT = 16,
-       EF_CAP1 = 32, EF_CHEFE_LOBO = 64 };   /* Capitulo 1: a matilha da mata e o lobo maior (primeiro chefe) */
+       EF_CAP1 = 32, EF_CHEFE_LOBO = 64, EF_CAMP = 128 };   /* Capitulo 1: a matilha da mata e o lobo maior (primeiro chefe);
+       EF_CAMP: bandido de acampamento, indice do acampamento nos bits 8-9 (o castelo e o ultimo) */
 /* Capitulo 1 (chegada a Pedrafria): matilha na mata fechada a noroeste da vila,
    no ponto escolhido pelo Antonio (467,423), centrada um pouco ao sul, na
    borda da clareira. O chefe e o mesmo modelo de lobo, so maior: a escala
@@ -271,6 +272,15 @@ static int amb_spawned, amb_despawned, amb_killed;   /* contadores do teste AMBI
 static Chest chests[NCHEST];
 #define NCAMP_CHEST 4       /* um bau em cada acampamento de bandidos e o do castelo */
 static Chest camp_chests[NCAMP_CHEST];
+/* acampamento limpo (bandidos mortos e bau aberto) volta em 2 dias de jogo:
+   os bandidos renascem em casa e o bau fecha com outro ouro sorteado.
+   camp_reset_t = gtime do reset (0 = sem reset marcado); camp_ouro = ouro
+   que o bau guarda agora. Os dois vao no save nos espacos livres (livre[]
+   e livre4[7]), sem mudar o formato. */
+static float camp_reset_t[NCAMP_CHEST];
+static int camp_ouro[NCAMP_CHEST];
+static int camp_sorteia_ouro(int i);
+static void camps_update(void);
 static Fireball fb[MAX_FB];
 static Arrow ar[MAX_AR];
 static V3 aim_cam_p, aim_cam_f;
@@ -527,6 +537,7 @@ static void equip_defaults(void)
     if (getenv("HEROHOOD")) { owned[IT_HOOD] = 1; equip_item(IT_HOOD); }
     if (getenv("HEROITENS")) { const char *q = getenv("HEROITENS"); while (q && *q) { i = atoi(q); if (i < 0) equipped[items[-i].cat] = -1; else { owned[i] = 1; equip_item(i); } q = strchr(q, ','); if (q) q++; } }   /* teste: veste estes (-n: tira) */
     if (getenv("HERONOGEAR")) equipped[EQ_WEAPON] = equipped[EQ_SHIELD] = equipped[EQ_BOW] = -1;   /* previa da roupa */
+    if (getenv("OURO")) pl.gold = atoi(getenv("OURO"));   /* teste: ouro inicial (ex.: pagar o quarto) */
 #endif
 }
 
@@ -1199,18 +1210,23 @@ void game_init(void)
             camp_chests[i].y = world_height(camp_chests[i].x, camp_chests[i].z);
             camp_chests[i].yaw = a;   /* frente virada para fora da fogueira */
             camp_chests[i].opened = 0;
+            camp_reset_t[i] = 0.0f;
+            camp_ouro[i] = camp_sorteia_ouro(i);
         }
         for (i = 0; i < n; i++)
             for (k = 0; k < 3; k++) {
                 float a = (float)k * 2.094f + (float)i;
                 add_enemy(EN_BANDIT, pts[i][0] + sinf(a) * 3.2f, pts[i][1] + cosf(a) * 3.2f, 0);
                 en[n_en - 1].look = k;
+                en[n_en - 1].fl = EF_CAMP | (i << 8);
             }
         {   /* o castelo abandonado de Valdrun: um bando maior no patio, e o bau deles no pe da muralha do norte */
             static const float bp[5][2] = { { 13.5f, 4.0f }, { 11.0f, -5.5f }, { 4.5f, 4.0f }, { 2.5f, -8.0f }, { -3.5f, 9.8f } };
             Chest *c = &camp_chests[NCAMP_CHEST - 1];
             c->x = CAST_X + 4.6f; c->z = CAST_Z - 13.3f; c->yaw = 0.0f; c->opened = 0;
-            for (k = 0; k < 5; k++) { add_enemy(EN_BANDIT, CAST_X + bp[k][0], CAST_Z + bp[k][1], 0); en[n_en - 1].look = k % 3; }
+            camp_reset_t[NCAMP_CHEST - 1] = 0.0f;
+            camp_ouro[NCAMP_CHEST - 1] = camp_sorteia_ouro(NCAMP_CHEST - 1);
+            for (k = 0; k < 5; k++) { add_enemy(EN_BANDIT, CAST_X + bp[k][0], CAST_Z + bp[k][1], 0); en[n_en - 1].look = k % 3; en[n_en - 1].fl = EF_CAMP | ((NCAMP_CHEST - 1) << 8); }
         }
         /* mais lobos: matilhas de 3 ou 4 nas manchas de mata fechada (voltam para la depois de mortos) */
         add_quiet = 1;
@@ -1743,6 +1759,14 @@ static const char *game_save(void)
     d.destino_on = destino_on; d.destino_x = destino_x; d.destino_z = destino_z;
     d.livre4[0] = cap_origem + 1; d.livre4[1] = cap_espada + 1; d.livre4[2] = cap_intencao + 1;
     d.livre4[3] = cap_treino; d.livre4[4] = cap_chefe; d.livre4[5] = cap_benef; d.livre4[6] = cap_couro;
+    /* acampamentos: livre[0..1] = reset de cada um em oitavos de dia
+       (16 bits por acampamento, 0 = sem reset); livre4[7] = ouro de cada bau */
+    for (i = 0; i < NCAMP_CHEST; i++) {
+        int oit = camp_reset_t[i] > 0.0f ? (int)(camp_reset_t[i] / (DIA_CICLO * 0.125f) + 0.999f) : 0;
+        if (oit > 65535) oit = 65535;
+        d.livre[i / 2] |= oit << (16 * (i % 2));
+        d.livre4[7] |= (camp_ouro[i] & 255) << (8 * i);
+    }
     d.sum = save_sum(&d, (int)sizeof(d));
     r = plat_save_write(&d, (int)sizeof(d));
     if (r > 0) { save_exists = 1; return 0; }
@@ -1785,7 +1809,7 @@ static void reset_player(void);
 static int game_load(void)
 {
     SaveData d;
-    int i, n = plat_save_read(&d, (int)sizeof(d));
+    int i, k, n = plat_save_read(&d, (int)sizeof(d));
     if (!save_valid(&d, n)) { msg_push(n ? "Jogo salvo danificado" : plat_save_error()); return 0; }
     hero_sex = d.sex & 1; hero_hair = d.hair; hero_hcol = d.hcol; hero_skin = d.skin; hero_beard = d.beard;
     if (hero_hair < 0 || hero_hair >= N_CABELO) hero_hair = 0;
@@ -1804,7 +1828,18 @@ static int game_load(void)
     hero_rosto_muda();
     lugar_visto = d.lugar_visto | LUGARES_INICIO; lugar_ido = d.lugar_ido;
     destino_on = d.destino_on != 0; destino_x = d.destino_x; destino_z = d.destino_z;
-    for (i = 0; i < NCAMP_CHEST; i++) camp_chests[i].opened = d.camp_bau >> i & 1;
+    for (i = 0; i < NCAMP_CHEST; i++) {
+        int oit = d.version >= 4 ? (d.livre[i / 2] >> (16 * (i % 2))) & 65535 : 0;
+        camp_chests[i].opened = d.camp_bau >> i & 1;
+        camp_reset_t[i] = oit ? (float)oit * (DIA_CICLO * 0.125f) : 0.0f;
+        camp_ouro[i] = d.version >= 4 ? (d.livre4[7] >> (8 * i)) & 255 : 0;
+        if (!camp_ouro[i]) camp_ouro[i] = camp_sorteia_ouro(i);   /* save de antes do reset: sorteia agora */
+        if (camp_reset_t[i] > 0.0f)   /* acampamento limpo esperando o reset: os bandidos continuam mortos */
+            for (k = 0; k < n_en; k++)
+                if (en[k].type == EN_BANDIT && (en[k].fl & EF_CAMP) && ((en[k].fl >> 8) & 3) == i) {
+                    en[k].alive = 0; en[k].dead_t = 999.0f; en[k].aggro = 0;
+                }
+    }
     pl.maxhp = d.maxhp; pl.maxmp = d.maxmp; pl.maxsp = d.maxsp;
     reset_player();
     pl.x = d.x; pl.z = d.z; pl.yaw = d.yaw;
@@ -3755,7 +3790,8 @@ static void update_enemies(float dt)
             if (dist2d(pl.x, pl.z, e->x, e->z) < 10.0f && state == ST_PLAY) { e->fl &= ~EF_SLEEP; rise_start(e, 1.2f); }
             continue;
         }
-        if (!e->alive && (e->type == EN_BANDIT || (e->fl & EF_HOME))) {
+        if (!e->alive && e->type == EN_BANDIT) { e->dead_t += dt; continue; }   /* volta so no reset do acampamento (camps_update) */
+        if (!e->alive && (e->fl & EF_HOME)) {
             e->dead_t += dt;
             e->home_t -= dt;
             if (e->home_t <= 0.0f && !e->qtag && dist2d(pl.x, pl.z, e->homex, e->homez) > (is_animal(e->type) ? 45.0f : 80.0f)) {
@@ -4328,22 +4364,68 @@ static int near_camp_chest(void)
     return -1;
 }
 
+/* ouro do bau de cada acampamento: sorteado a cada reset, de 5 em 5,
+   em volta do valor antigo (50/70/90 nos acampamentos, 180 no castelo) */
+static int camp_sorteia_ouro(int i)
+{
+    static const int faixa[NCAMP_CHEST][2] = { { 30, 75 }, { 45, 100 }, { 60, 125 }, { 140, 250 } };
+    int lo = faixa[i][0], hi = faixa[i][1];
+    return lo + 5 * (int)(ernd() * (float)((hi - lo) / 5 + 1));
+}
+
 static void open_camp_chest(int i)
 {
     Chest *c = &camp_chests[i];
+    char buf[64];
     c->opened = 1;
+    pl.gold += camp_ouro[i];
     if (i == NCAMP_CHEST - 1) {
-        pl.gold += 180; pl.potions += 3; pl.mpots += 2; pl.spots += 2; pl.arrows += 15;
-        msg_push("Baú do castelo: +180 ouro, +15 flechas");
+        pl.potions += 3; pl.mpots += 2; pl.spots += 2; pl.arrows += 15;
+        sprintf(buf, "Baú do castelo: +%d ouro, +15 flechas", camp_ouro[i]);
+        msg_push(buf);
         msg_push("+3 de cura, +2 de magia, +2 de vigor");
         gain_xp(50);
-    } else { pl.gold += 50 + 20 * i; pl.potions += 2; pl.spots += 1; }
-    if (i < NCAMP_CHEST - 1) msg_push(i == 0 ? "Baú dos bandidos: +50 ouro, +2 de cura, +1 de vigor"
-           : i == 1 ? "Baú dos bandidos: +70 ouro, +2 de cura, +1 de vigor"
-                    : "Baú dos bandidos: +90 ouro, +2 de cura, +1 de vigor");
+    } else {
+        pl.potions += 2; pl.spots += 1;
+        sprintf(buf, "Baú dos bandidos: +%d ouro, +2 de cura, +1 de vigor", camp_ouro[i]);
+        msg_push(buf);
+    }
     gain_xp(30);
     spawn_particles(v3(c->x, c->y + 0.8f, c->z), 10, col(255, 220, 90), 3.0f);
     pl.yaw = atan2f(c->x - pl.x, c->z - pl.z);
+}
+
+/* acampamentos de bandidos (e o bando do castelo): limpo de verdade so
+   quando os bandidos estao mortos E o bau foi aberto; dai contam 2 dias
+   de jogo e tudo volta junto - bandidos vivos em casa e bau fechado com
+   outro ouro sorteado. Bau aberto antes do reset continua aberto, e
+   bandido nao renasce sozinho no meio (update_enemies). O reset espera o
+   jogador sair de perto, para ninguem renascer na frente dele. */
+static void camps_update(void)
+{
+    int i, k;
+    for (i = 0; i < NCAMP_CHEST; i++) {
+        if (camp_reset_t[i] > 0.0f) {
+            if (gtime < camp_reset_t[i]) continue;
+            if (dist2d(pl.x, pl.z, camp_chests[i].x, camp_chests[i].z) < 80.0f) continue;
+            for (k = 0; k < n_en; k++) {
+                Enemy *e = &en[k];
+                if (e->type != EN_BANDIT || !(e->fl & EF_CAMP) || ((e->fl >> 8) & 3) != i) continue;
+                e->x = e->homex; e->z = e->homez; e->y = world_height(e->x, e->z);
+                enemy_fresh(e);
+                skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
+            }
+            camp_chests[i].opened = 0;
+            camp_chests[i].ab = 0.0f;
+            camp_ouro[i] = camp_sorteia_ouro(i);
+            camp_reset_t[i] = 0.0f;
+        } else if (camp_chests[i].opened) {
+            int vivos = 0;
+            for (k = 0; k < n_en; k++)
+                if (en[k].type == EN_BANDIT && (en[k].fl & EF_CAMP) && ((en[k].fl >> 8) & 3) == i && en[k].alive) vivos++;
+            if (!vivos) camp_reset_t[i] = gtime + 2.0f * DIA_CICLO;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -5240,6 +5322,14 @@ static const Ware wares_tavern[] = {
 static int shop_kind, shop_row;
 static char shop_msg[64];
 static float shop_msg_t;
+/* dormir na taverna: a tela escurece aos poucos, o relogio pula para as
+   6h no escuro e a imagem volta aos poucos ja de manha (sem corte seco).
+   sono_t < 0 = acordado; durante o fade a loja nao aceita comando. */
+#define SONO_ESCURECE 1.2f
+#define SONO_ESCURO   0.6f
+#define SONO_VOLTA    1.4f
+static float sono_t = -1.0f;
+static int sono_aplicou;
 
 static const Ware *shop_wares(int *n)
 {
@@ -5295,18 +5385,30 @@ static void shop_buy(const Ware *w)
         break;
     case W_MEAD: pl.sp = pl.maxsp; shop_say("Saúde! Vigor cheio"); break;
     case W_STEW: pl.hp = pl.hp + 50.0f > pl.maxhp ? pl.maxhp : pl.hp + 50.0f; shop_say("+50 de vida"); break;
-    default:   /* quarto da taverna: dorme e acorda as 6h da manha do dia seguinte */
-        pl.hp = pl.maxhp; pl.mp = pl.maxmp; pl.sp = pl.maxsp;
-        gtime += DIA_CICLO - fmodf(gtime, DIA_CICLO);   /* proximo nascer do sol (6h) */
-        shop_say("Você dorme e acorda às 6h. Vida, magia e vigor cheios");
+    default:   /* quarto da taverna: comeca o fade; acordar as 6h acontece no escuro (update_shop) */
+        sono_t = 0.0f;
+        sono_aplicou = 0;
         break;
     }
 }
 
 static void update_shop(const Input *in, unsigned pressed, float dt)
 {
-    int n, up = (pressed & BTN_UP) || (in->ly < -0.6f && prev_ly >= -0.6f);
-    int down = (pressed & BTN_DOWN) || (in->ly > 0.6f && prev_ly <= 0.6f);
+    int n, up, down;
+    if (sono_t >= 0.0f) {   /* dormindo: sem comando ate a imagem voltar */
+        sono_t += dt;
+        if (sono_t >= SONO_ESCURECE && !sono_aplicou) {
+            sono_aplicou = 1;
+            pl.hp = pl.maxhp; pl.mp = pl.maxmp; pl.sp = pl.maxsp;
+            gtime += DIA_CICLO - fmodf(gtime, DIA_CICLO);   /* proximo nascer do sol (6h) */
+            shop_say("Acordou às 6h: vida, magia e vigor cheios");
+        }
+        if (sono_t >= SONO_ESCURECE + SONO_ESCURO + SONO_VOLTA) sono_t = -1.0f;
+        if (shop_msg_t > 0.0f) shop_msg_t -= dt;
+        return;
+    }
+    up = (pressed & BTN_UP) || (in->ly < -0.6f && prev_ly >= -0.6f);
+    down = (pressed & BTN_DOWN) || (in->ly > 0.6f && prev_ly <= 0.6f);
     const Ware *w = shop_wares(&n);
     prev_ly = in->ly;
     if (shop_msg_t > 0.0f) shop_msg_t -= dt;
@@ -5913,6 +6015,7 @@ void game_update(const Input *in, float dt)
     prev_buttons = in->buttons;
     tela_dt = dt;
     if (state != ST_PAUSE && state != ST_EQUIP && state != ST_MAPA) gtime += dt;      /* na pausa o dia tambem para */
+    if (state != ST_TITLE && state != ST_CREATE && state != ST_PAUSE && state != ST_EQUIP && state != ST_MAPA) camps_update();
     if (dt > 0.0f) fps_avg = fps_avg * 0.93f + 0.07f * (1.0f / dt);
     if (slow_t > 0.0f) {                              /* camera lenta curta (aparar, esquiva perfeita) */
         slow_t -= dt;
@@ -5947,6 +6050,21 @@ void game_update(const Input *in, float dt)
         else dlg_hero_eye = v3add(dlg_hero_eye, v3scale(v3sub(e, dlg_hero_eye), clampf(5.0f * dt, 0.0f, 1.0f)));
     } else dlg_hero_eye_ok = 0;
 #ifdef HOST_BUILD
+    {   /* teste do reset: CAMPTEST=<quadro> limpa o acampamento 0 (mata os bandidos e abre o bau);
+           600 quadros depois o relogio salta 2 dias e o reset tem de acontecer (jogador longe) */
+        extern int host_frame;
+        if (getenv("CAMPTEST") && host_frame == atoi(getenv("CAMPTEST"))) {
+            for (i = 0; i < n_en; i++)
+                if (en[i].type == EN_BANDIT && (en[i].fl & EF_CAMP) && ((en[i].fl >> 8) & 3) == 0 && en[i].alive)
+                    enemy_damage(&en[i], 9999.0f, 0.0f, 0.0f);
+            if (!camp_chests[0].opened) open_camp_chest(0);
+            printf("CAMPTEST limpo: bau aberto, ouro do bau era %d\n", camp_ouro[0]);
+        }
+        if (getenv("CAMPTEST") && host_frame == atoi(getenv("CAMPTEST")) + 600) {
+            printf("CAMPTEST reset marcado para daqui a %.0f s de jogo; saltando 2 dias\n", camp_reset_t[0] - gtime);
+            gtime += 2.0f * DIA_CICLO + 30.0f;
+        }
+    }
     {   /* teste: leva o jogador para perto de um inimigo vivo de tempos em tempos */
         extern int host_frame;
         static unsigned fz = 7u;
@@ -7302,6 +7420,12 @@ void game_render(void)
     default: break;
     }
 
+    if (sono_t >= 0.0f) {   /* fade do sono: escurece, segura no preto e volta */
+        float k = sono_t < SONO_ESCURECE ? suave(sono_t / SONO_ESCURECE)
+                : sono_t < SONO_ESCURECE + SONO_ESCURO ? 1.0f
+                : 1.0f - suave((sono_t - SONO_ESCURECE - SONO_ESCURO) / SONO_VOLTA);
+        ui_topo(0, 0, 1280, 896, cor(0, 0, 0, (int)(255.0f * k)));
+    }
     PROF_MARK(4);
     if (show_perf) {     /* embaixo da barra do chefe, a direita */
         char pb[112];
@@ -7362,4 +7486,10 @@ void game_debug(char *buf, int len)
              "st=%d q=%d pos=(%.1f,%.1f,%.1f) hp=%.0f mp=%.0f sp=%.0f lvl=%d xp=%d gold=%d pot=%d wolves=%d boss=%d amu=%d alive=%d tris=%d cap=%d,%d,%d chefe=%d",
              state, quest, pl.x, pl.y, pl.z, pl.hp, pl.mp, pl.sp, pl.level, pl.xp, pl.gold, pl.potions,
              wolves_killed, boss_dead, has_amulet, alive, r_tri_count, cap_origem, cap_espada, cap_intencao, cap_chefe);
+    {   int vivos = 0, k;
+        for (k = 0; k < n_en; k++)
+            if (en[k].type == EN_BANDIT && (en[k].fl & EF_CAMP) && ((en[k].fl >> 8) & 3) == 0 && en[k].alive) vivos++;
+        snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), " camp0: vivos=%d bau=%d ouro=%d reset=%.0f sono=%.1f",
+                 vivos, camp_chests[0].opened, camp_ouro[0], camp_reset_t[0] > 0.0f ? camp_reset_t[0] - gtime : 0.0f, sono_t);
+    }
 }
