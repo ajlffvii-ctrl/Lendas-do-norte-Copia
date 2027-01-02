@@ -298,6 +298,8 @@ static float cut_t;   /* cutscene de chegada: segundos desde o comeco */
    camera apresenta o chefe, o nome aparece, a trilha epica entra e o controle
    volta sem o jogador apanhar durante a cena */
 static float boss_cut_t, boss_cut_nome_t, boss_cut_pousou, boss_cut_blend;
+static float boss_cut_vr, boss_cut_vt, boss_cut_orbit;   /* cena do Garm: velocidade de aproximacao/rodeio e o lado do rodeio */
+static V3 boss_cut_cam; static int boss_cut_cam_ok;      /* camera da cena suavizada (sem tranco quando o chefe para/gira) */
 static int boss_cut_i = -1;
 static const char *boss_cut_nome;
 static void boss_cut_start(int i, const char *nome);
@@ -6109,6 +6111,8 @@ static void boss_cut_start(int i, const char *nome)
     if (state != ST_PLAY || i < 0) { notice_show(nome); return; }   /* carregando save: sem cena */
     boss_cut_i = i; boss_cut_nome = nome;
     boss_cut_t = 0.0f; boss_cut_nome_t = -1.0f; boss_cut_pousou = -1.0f; boss_cut_blend = 0.0f;
+    boss_cut_vr = boss_cut_vt = 0.0f; boss_cut_cam_ok = 0;
+    boss_cut_orbit = ernd() < 0.5f ? 1.0f : -1.0f;
     pl.move = 0.0f; pl.spd = 0.0f; pl.atk_t = 0.0f; pl.combo_queued = 0;
     state = ST_BOSSCUT;
 }
@@ -6120,13 +6124,39 @@ static void boss_cut_update(unsigned pressed, float dt)
     boss_cut_t += dt;
     pl.move = 0.0f; pl.spd = 0.0f;
     pl.yaw = turn_to(pl.yaw, atan2f(e->x - pl.x, e->z - pl.z), 3.0f * dt);
-    if (!e->boss) {                                   /* lobo maior: surge da mata e fecha ate encarar */
-        e->yaw = turn_to(e->yaw, atan2f(pl.x - e->x, pl.z - e->z), 4.0f * dt);
-        if (boss_cut_t < 2.8f && d > 6.5f) {
-            move_body(&e->x, &e->z, sinf(e->yaw) * 2.4f * dt, cosf(e->yaw) * 2.4f * dt, kinds[e->type].body);
-            e->move = 0.6f; e->vel = 2.4f;
-        } else { e->move = 0.0f; e->vel = 0.0f; }
-        e->y = world_height(e->x, e->z); e->ox = e->x; e->oz = e->z;
+    if (!e->boss) {                                   /* Garm: surge da mata, fecha e rodeia encarando o heroi */
+        /* Movimento continuo do comeco ao fim da cena: antes ele andava a
+           2,4 m/s constantes ate 6,5 m (ou 2,8 s), parava de uma vez e
+           ficava em idle ate os 4,6 s -- a cena parecia travada, e se ele
+           surgisse perto nem aproximava. Agora a aproximacao acelera e
+           desacelera suave (a velocidade pedida cai conforme ele chega no
+           raio de rodeio, sem nunca zerar de repente) e emenda num rodeio
+           curto ao redor do heroi, com o corpo virando para ele: nao ha
+           cauda morta, e a luta comeca com ele ja em movimento. */
+        float dx = e->x - pl.x, dz = e->z - pl.z, dd = d > 0.01f ? d : 0.01f;
+        float ux = dx / dd, uz = dz / dd;             /* do heroi para o lobo */
+        float vr = clampf((d - 5.6f) * 1.35f, -0.9f, 3.6f);   /* fechar (ou abrir um pouco, se surgiu perto demais) */
+        float vt = 1.25f * suave((boss_cut_t - 0.9f) / 2.0f); /* rodeio entra conforme ele chega */
+        float k = clampf(2.6f * dt, 0.0f, 1.0f), vx, vz, sp;
+        boss_cut_vr += (vr - boss_cut_vr) * k;        /* acelera/freia sem tranco */
+        boss_cut_vt += (vt - boss_cut_vt) * k;
+        vx = -ux * boss_cut_vr + uz * boss_cut_orbit * boss_cut_vt;
+        vz = -uz * boss_cut_vr - ux * boss_cut_orbit * boss_cut_vt;
+        sp = sqrtf(vx * vx + vz * vz);
+        move_body(&e->x, &e->z, vx * dt, vz * dt, kinds[e->type].body);
+        if (sp > 0.25f) {                             /* corpo no sentido do passo, virando para o heroi no rodeio */
+            float quer = atan2f(vx, vz), encara = atan2f(-ux, -uz);
+            float gira = 0.6f * suave((boss_cut_t - 1.8f) / 1.8f);
+            quer = wrap_angle(quer + wrap_angle(encara - quer) * gira);
+            e->yaw = turn_to(e->yaw, quer, 5.0f * dt);
+        } else e->yaw = turn_to(e->yaw, atan2f(pl.x - e->x, pl.z - e->z), 4.0f * dt);
+        e->move = sp > 0.25f ? 1.0f : 0.0f;
+        beast_motion(e, d, dt);                       /* vel de verdade manda no clipe; y/tilt/roll na encosta */
+#ifdef HOST_BUILD
+        if (getenv("BOSSCUTSTAT")) { extern int host_frame;
+            if (host_frame % 15 == 0) fprintf(stderr, "BOSSCUT f%d t=%.2f d=%.2f vr=%.2f vt=%.2f vel=%.2f clip=%d\n",
+                                              host_frame, boss_cut_t, d, boss_cut_vr, boss_cut_vt, e->vel, e->sa.clip); }
+#endif
         if (boss_cut_nome_t < 0.0f && boss_cut_t >= 1.2f) {
             boss_cut_nome_t = boss_cut_t;
             sfx_at(SFX_LOBO_ROSNA, e->x, e->y + 0.8f, e->z, 100);
@@ -7272,6 +7302,11 @@ void game_render(void)
         V3 look = v3(e->x, e->y + alt, e->z), dl;
         cam.pos = v3(e->x - ux * dist + rx * lado, e->y + alt + 0.7f, e->z - uz * dist + rz * lado);
         if (cam.pos.y < world_height(cam.pos.x, cam.pos.z) + 0.5f) cam.pos.y = world_height(cam.pos.x, cam.pos.z) + 0.5f;
+        /* a camera alcanca o enquadramento em vez de ir colada no chefe:
+           sem isso, cada parada/giro dele virava tranco na tela */
+        if (!boss_cut_cam_ok) { boss_cut_cam = cam.pos; boss_cut_cam_ok = 1; }
+        else boss_cut_cam = v3add(boss_cut_cam, v3scale(v3sub(cam.pos, boss_cut_cam), clampf(7.0f * g_dt, 0.0f, 1.0f)));
+        cam.pos = boss_cut_cam;
         dl = v3sub(look, cam.pos);
         cam.yaw = atan2f(dl.x, dl.z);
         cam.pitch = -asinf(clampf(dl.y / (v3len(dl) + 1e-6f), -1.0f, 1.0f));
