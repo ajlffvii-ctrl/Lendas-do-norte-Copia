@@ -23,6 +23,7 @@
 #include "marcas.h"
 #include "rosto.h"
 #include "audio.h"
+#include "vozes.h"
 #include "cloth.h"
 #include "vu1.h"
 #include "combat_data.h"
@@ -4584,8 +4585,8 @@ static int npc_blinking(void)
 /* fala de dialogo: o tempo de boca mexendo vem do tamanho do texto */
 /* duracao de cada fala gravada do Torvald (ordem do pacote, a partir de SFX_VOZ_TORV_01) */
 static const float voz_torv_dur[23] = {
-    4.72f, 4.23f, 1.37f, 4.78f, 4.79f, 5.76f, 3.36f, 4.03f, 1.66f, 6.07f, 2.93f,
-    5.24f, 4.73f, 2.89f, 7.47f, 6.92f, 5.16f, 7.22f, 6.53f, 6.30f, 5.48f, 4.39f, 4.17f
+    4.64f, 4.01f, 1.34f, 4.73f, 4.68f, 5.40f, 3.34f, 3.53f, 1.62f, 5.52f, 2.89f,
+    5.07f, 4.67f, 2.82f, 7.01f, 6.61f, 5.01f, 6.75f, 6.21f, 5.89f, 5.10f, 4.16f, 3.91f
 };
 static void talk_begin(const char *line)
 {
@@ -4595,6 +4596,14 @@ static void talk_begin(const char *line)
     if (dlg_who == 5 && dlg_i >= 0 && dlg_i < 6 && dlg_voice[dlg_i] >= SFX_VOZ_TORV_01) {
         audio_voice(dlg_voice[dlg_i]);
         t = voz_torv_dur[dlg_voice[dlg_i] - SFX_VOZ_TORV_01];
+    } else if (line) {   /* os outros NPCs: a voz sai da tabela pelo texto da fala (vozes.h) */
+        int i;
+        for (i = 0; i < VOZ_FALAS_N; i++) {
+            const char *pct = strstr(voz_falas[i].texto, "%s");
+            int casa = pct ? strncmp(line, voz_falas[i].texto, (size_t)(pct - voz_falas[i].texto)) == 0
+                           : strcmp(line, voz_falas[i].texto) == 0;
+            if (casa) { audio_voice(voz_falas[i].id); t = voz_falas[i].dur; break; }
+        }
     }
     if (dlg_who >= 0) vil[dlg_who].talk_t = t;
     else npc_talk_t = t;
