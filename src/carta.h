@@ -249,7 +249,7 @@ static const char *viagem_nao(void)
         if (en[i].alive && en[i].aggro && !en[i].foe && dist2d(pl.x, pl.z, en[i].x, en[i].z) < 45.0f) return "Não dá para viajar com inimigos por perto";
     return 0;
 }
-static float viagem_horas(int i) { return dist2d(pl.x, pl.z, lugares[i].cx, lugares[i].cz) / 5.0f * 0.01f / 6.2831853f * 24.0f; }
+static float viagem_horas(int i) { return dist2d(pl.x, pl.z, lugares[i].cx, lugares[i].cz) / 5.0f * DIA_K / 6.2831853f * 24.0f; }
 
 static float viagem_t;
 static int viagem_l;

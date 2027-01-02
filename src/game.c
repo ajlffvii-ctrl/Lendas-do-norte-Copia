@@ -661,15 +661,19 @@ static SkinLook hero_look(void)
 
 static const char *heroi(void) { return hero_sex ? "heroína" : "herói"; }
 
-/* ---------- dia e noite (um dia inteiro em ~10,5 minutos) ----------
-   gtime * 0,01 e o angulo do sol: 0 = nascer (6h), pi/2 = meio-dia, pi = por do sol (18h) */
-static float sun_sin(void) { return sinf(gtime * 0.01f); }
+/* ---------- dia e noite (30 minutos de dia + 30 de noite) ----------
+   gtime e em segundos; gtime * DIA_K e o angulo do sol: 0 = nascer (6h),
+   pi/2 = meio-dia, pi = por do sol (18h). Um dia inteiro = DIA_CICLO
+   segundos reais (3600), entao cada hora do jogo dura 150 segundos. */
+#define DIA_CICLO 3600.0f
+#define DIA_K (6.2831853f / DIA_CICLO)
+static float sun_sin(void) { return sinf(gtime * DIA_K); }
 static float daylight(void) { float x = (sun_sin() + 0.22f) / 0.54f; x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3.0f - 2.0f * x); }
 static float dusk(void) { float k = sun_sin() / 0.24f; return expf(-k * k); }      /* nascer e por do sol */
 static float night_k(void) { return 1.0f - daylight(); }
 static void clock_hm(int *h, int *m)
 {
-    float ph = fmodf(gtime * 0.01f, 6.2831853f), hr = 6.0f + ph / 6.2831853f * 24.0f;
+    float ph = fmodf(gtime * DIA_K, 6.2831853f), hr = 6.0f + ph / 6.2831853f * 24.0f;
     if (hr >= 24.0f) hr -= 24.0f;
     *h = (int)hr; *m = (int)((hr - (float)*h) * 60.0f);
 }
@@ -1291,7 +1295,7 @@ void game_init(void)
         }
     }
     if (getenv("INIMIGOS")) { int i; for (i = 0; i < n_en; i++) fprintf(stderr, "inimigo %d tipo %d fl %d: %.1f %.1f altura %.2f normal %.2f\n", i, en[i].type, en[i].fl, en[i].x, en[i].z, world_height(en[i].x, en[i].z), world_normal(en[i].x, en[i].z).y); }
-    if (getenv("HORA")) gtime = fmodf(((float)atof(getenv("HORA")) - 6.0f) / 24.0f * 6.2831853f + 6.2831853f, 6.2831853f) / 0.01f;
+    if (getenv("HORA")) gtime = fmodf(((float)atof(getenv("HORA")) - 6.0f) / 24.0f * 6.2831853f + 6.2831853f, 6.2831853f) / DIA_K;
 #endif
 }
 
@@ -1316,6 +1320,11 @@ static void dialog_start(int after)
 }
 
 static void enemy_fresh(Enemy *e);
+/* durante a missao dos lobos (cacada, volta ao Bjorn e entrega do couro)
+   nenhum zumbi/draugr aparece no mundo: os espalhados somem, os da noite
+   nao se levantam, os do cemiterio nao saem das covas e nenhum renasce.
+   Depois que o Ulf entrega a armadura, voltam ao normal. */
+static int cap1_sem_zumbis(void) { return quest == 1 || (quest == 2 && cap_couro < 2); }
 /* Capitulo 1: acorda os lobos da matilha que faltam (no comeco do trabalho e ao carregar) */
 static void cap1_ativar_matilha(void)
 {
@@ -1437,12 +1446,12 @@ static void talk_npc(void)
         break;
     case 2:
         if (cap_couro == 1) {   /* ja pagou: so lembra do couro */
-            dlg_lines[0] = "O Ulf está esperando o couro na forja. Depois volta aqui.";
+            dlg_lines[0] = "Ulf está esperando na forja. Depois volte aqui.";
             dlg_n = 1; dialog_start(0);
             break;
         }
         if (cap_couro == 2) {   /* armadura pronta: agora sim o cemiterio (Capitulo 2) */
-            dlg_lines[0] = "A armadura serviu bem. Agora ouve: há algo pior que lobo rondando Pedrafria.";
+            dlg_lines[0] = "A armadura lhe caiu bem. Agora ouça: há algo pior que lobos rondando Pedrafria.";
             dlg_lines[1] = "No cemitério de Valdrun, a nordeste, os mortos despertaram.";
             dlg_lines[2] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
             dlg_lines[3] = "Ele é muito mais forte que os outros e guarda o Amuleto de Valdrun. Traga-o a mim.";
@@ -1453,9 +1462,9 @@ static void talk_npc(void)
         dlg_lines[1] = cap_intencao == 0 ? "Disse que ficava se houvesse trabalho. Pois bem: trabalho não vai faltar. Bem-vindo a Pedrafria."
                      : cap_intencao == 1 ? "Até o inverno passar, você disse. Do jeito que as coisas andam, talvez o inverno te convença a ficar mais."
                      : "E então, viajante? Já sabe se fica? Não precisa responder agora.";
-        dlg_lines[2] = "Tome o pagamento: moedas, poções e um capuz. Você ganhou seu lugar aqui.";
-        dlg_lines[3] = "O couro da matilha é seu. Leva pro Ulf, o ferreiro. Ele faz uma armadura pra você, por conta da vila.";
-        dlg_lines[4] = "Depois volta aqui. Preciso falar com você de outra coisa.";
+        dlg_lines[2] = "Tome o pagamento. Você ganhou seu lugar aqui.";
+        dlg_lines[3] = "O couro da matilha é seu. Leve para Ulf, o ferreiro. Ele fará uma armadura pra você.";
+        dlg_lines[4] = "Depois volte aqui. Preciso falar com você sobre outra coisa.";
         dlg_n = 5; dialog_start(3);
         break;
     case 3:
@@ -1569,8 +1578,7 @@ static void dialog_finished(void)
         cap_couro = 2;
         owned[IT_COURO] = 0;
         if (!owned[IT_LEATHER]) {
-            give_item(IT_LEATHER);
-            if (equipped[EQ_ARMOR] < 0 || items[equipped[EQ_ARMOR]].def < items[IT_LEATHER].def) equip_item(IT_LEATHER);
+            give_item(IT_LEATHER);   /* vai para o inventario: so equipa quando o jogador equipar */
         } else {   /* ja tinha comprado: devolve o valor da loja */
             pl.gold += 220;
             msg_push("+220 ouro (você já tem: ARMADURA DE COURO)");
@@ -3359,6 +3367,10 @@ static void cemetery_update(float dt)
 {
     int i, up = 0, perto = 0, outros = 0, best = -1, boss = -1, noite = night_k() > 0.55f, max_up = noite ? 4 : 3;
     float bd = 1e9f, dc = dist2d(pl.x, pl.z, CEM_X, CEM_Z);
+    if (cap1_sem_zumbis()) {   /* missao dos lobos: quem ja tinha saido volta para a terra */
+        if (cem_st > CS_CALM && cem_st < CS_DONE) cemetery_reset();
+        return;
+    }
     for (i = 0; i < n_en; i++) {
         Enemy *e = &en[i];
         float d;
@@ -3734,6 +3746,11 @@ static void update_enemies(float dt)
         if (!e->alive && (e->fl & EF_AMBIENT)) { e->dead_t += dt; continue; }   /* volta pelo ambient_animals(), em outro lugar */
         if (!e->alive && (e->fl & EF_NIGHT)) { e->dead_t += dt; continue; }   /* volta pelo night_draugr() */
         if (!e->alive && (e->fl & EF_CEM)) { e->dead_t += dt; continue; }     /* cemetery_update() */
+        if (e->type == EN_DRAUGR && cap1_sem_zumbis()) {   /* missao dos lobos: zumbi nao aparece nem renasce */
+            if (e->alive) { e->alive = 0; e->aggro = 0; e->rise = 0.0f; if (lock_t == i) lock_t = -1; }
+            e->dead_t = 999.0f;
+            continue;
+        }
         if (!e->alive && (e->fl & EF_SLEEP)) {                                 /* cova da missao: levanta quando o jogador chega */
             if (dist2d(pl.x, pl.z, e->x, e->z) < 10.0f && state == ST_PLAY) { e->fl &= ~EF_SLEEP; rise_start(e, 1.2f); }
             continue;
@@ -3938,9 +3955,9 @@ static void night_draugr(float dt)
     static float spawn_t = 1.5f;
     static int was_night;
     float nk = night_k();
-    int i, alive = 0, want = nk > 0.55f ? (int)(nk * (float)NIGHT_DRAUGR + 0.5f) : 0;
+    int i, alive = 0, want = nk > 0.55f && !cap1_sem_zumbis() ? (int)(nk * (float)NIGHT_DRAUGR + 0.5f) : 0;
     world_set_campfires(nk > 0.25f);
-    if (nk > 0.6f && !was_night) { notice_show("OS MORTOS SE LEVANTAM"); was_night = 1; }
+    if (nk > 0.6f && !was_night && !cap1_sem_zumbis()) { notice_show("OS MORTOS SE LEVANTAM"); was_night = 1; }
     if (nk < 0.3f) was_night = 0;
     for (i = 0; i < n_en; i++) {
         Enemy *e = &en[i];
@@ -5217,7 +5234,7 @@ static const Ware wares_smith[] = {
 static const Ware wares_tavern[] = {
     { "CANECA DE HIDROMEL", 6, W_MEAD, 0, "Doce e forte. Vigor cheio" },
     { "ENSOPADO DE CERVO", 12, W_STEW, 0, "Quente e saboroso. +50 de vida" },
-    { "QUARTO PARA DESCANSAR", 25, W_ROOM, 0, "Uma noite de sono: vida, magia e vigor cheios" },
+    { "QUARTO PARA DESCANSAR", 25, W_ROOM, 0, "Dorme e acorda às 6h: vida, magia e vigor cheios" },
 };
 
 static int shop_kind, shop_row;
@@ -5278,9 +5295,10 @@ static void shop_buy(const Ware *w)
         break;
     case W_MEAD: pl.sp = pl.maxsp; shop_say("Saúde! Vigor cheio"); break;
     case W_STEW: pl.hp = pl.hp + 50.0f > pl.maxhp ? pl.maxhp : pl.hp + 50.0f; shop_say("+50 de vida"); break;
-    default:
+    default:   /* quarto da taverna: dorme e acorda as 6h da manha do dia seguinte */
         pl.hp = pl.maxhp; pl.mp = pl.maxmp; pl.sp = pl.maxsp;
-        shop_say("Você descansa. Vida, magia e vigor cheios");
+        gtime += DIA_CICLO - fmodf(gtime, DIA_CICLO);   /* proximo nascer do sol (6h) */
+        shop_say("Você dorme e acorda às 6h. Vida, magia e vigor cheios");
         break;
     }
 }
@@ -5397,14 +5415,14 @@ static void talk_villager(int i)
         break;
     case 0:   /* Ulf */
         if (quest == 2 && cap_couro == 1) {   /* o couro da matilha vira armadura, de graca */
-            dlg_lines[0] = "Então é você que matou a matilha. Bjorn me avisou.";
+            dlg_lines[0] = "Então foi você que eliminou a matilha. Bjorn me avisou.";
             dlg_lines[1] = "Esse couro aqui é do lobo maior? Nunca vi um desse tamanho. Dá uma armadura inteira, e sobra.";
             dlg_lines[2] = cap_espada == 0 ? "Você já lutou, dá pra ver. Vou fazer uma armadura à altura."
-                         : cap_espada == 1 ? "Caçador conhece couro bom. Esse aqui é dos melhores que já peguei."
-                         : "Pra quem mal sabia se defender, você se saiu bem. Agora vai andar protegido.";
-            dlg_lines[3] = owned[IT_LEATHER] ? "Você já tem uma armadura de couro? Então fica com o valor dela. Justo é justo."
-                                             : "Pronto. Armadura de couro, feita do couro da matilha. Por conta da vila.";
-            dlg_lines[4] = "Volta lá no Bjorn. Ele estava te esperando.";
+                         : cap_espada == 1 ? "Um caçador conhece couro de boa qualidade. Esse aqui é dos melhores que já peguei."
+                         : "Pra quem mal sabia se defender, você se saiu bem.";
+            dlg_lines[3] = owned[IT_LEATHER] ? "Você já tem uma armadura de couro? Então fique com o valor dela. Justo é justo."
+                                             : "Pronto. Armadura de couro, feita do couro da matilha. Por minha conta.";
+            dlg_lines[4] = "Volte no Bjorn. Ele está te esperando.";
             dlg_n = 5; dialog_start(64); return;
         }
         if (cap_espada == 0 && !(cap_benef & CAP_BEN_AFIA) && quest >= 1) {
@@ -6541,6 +6559,7 @@ static void draw_enemies(void)
     int i;
     for (i = 0; i < n_en; i++) {
         int lit = 0;
+        if (en[i].type == EN_DRAUGR && cap1_sem_zumbis()) continue;
         if (en[i].alive || en[i].dead_t <= CORPSE_T) lit = r_firelight_begin(v3(en[i].x, en[i].y + 0.9f, en[i].z), 0.6f);
         draw_enemy(i);
         if (lit) r_firelight_end();
@@ -7207,7 +7226,7 @@ void game_render(void)
     if (mapa) carta_relevo();
     if (!previa) r_sky();
     if (!previa) {   /* nuvens: brancas de dia, acesas de lado no nascer e no por do sol, azuladas de lua a noite */
-        float cinza = clima * 0.45f * dia, ph = fmodf(gtime * 0.01f, 6.2831853f);
+        float cinza = clima * 0.45f * dia, ph = fmodf(gtime * DIA_K, 6.2831853f);
         Col sol = colmix(col(30, 36, 52), col(186, 180, 166), dia), ceu_ = colmix(col(15, 19, 32), col(120, 136, 160), dia), baixo = colscale(col(240, 128, 66), ent * clampf(1.0f + 2.5f * sun_sin(), 0.3f, 1.0f));      /* depois que o sol some elas vao apagando */
         sol = colmix(sol, col(24, 18, 22), ent * 0.85f); ceu_ = colmix(ceu_, col(84, 74, 106), ent * 0.80f);
         sol = colmix(sol, col(120, 120, 118), cinza); ceu_ = colmix(ceu_, col(112, 122, 136), cinza);
