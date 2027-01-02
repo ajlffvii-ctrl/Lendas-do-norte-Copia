@@ -672,16 +672,19 @@ static SkinLook hero_look(void)
 
 static const char *heroi(void) { return hero_sex ? "heroína" : "herói"; }
 
-/* ---------- dia e noite (30 minutos de dia + 30 de noite) ----------
+/* ---------- dia e noite (15 minutos de dia + 15 de noite) ----------
    gtime e em segundos; gtime * DIA_K e o angulo do sol: 0 = nascer (6h),
    pi/2 = meio-dia, pi = por do sol (18h). Um dia inteiro = DIA_CICLO
-   segundos reais (3600), entao cada hora do jogo dura 150 segundos. */
-#define DIA_CICLO 3600.0f
+   segundos reais (1800), entao cada hora do jogo dura 75 segundos.
+   Relogio, viagem rapida (carta.h) e o reset de 2 dias dos acampamentos
+   contam a partir daqui, entao acompanham o ritmo novo sozinhos. */
+#define DIA_CICLO 1800.0f
 #define DIA_K (6.2831853f / DIA_CICLO)
 static float sun_sin(void) { return sinf(gtime * DIA_K); }
 static float daylight(void) { float x = (sun_sin() + 0.22f) / 0.54f; x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3.0f - 2.0f * x); }
 static float dusk(void) { float k = sun_sin() / 0.24f; return expf(-k * k); }      /* nascer e por do sol */
 static float night_k(void) { return 1.0f - daylight(); }
+static int eh_noite(void) { return sun_sin() < 0.0f; }   /* sol abaixo do horizonte: das 18h as 6h */
 static void clock_hm(int *h, int *m)
 {
     float ph = fmodf(gtime * DIA_K, 6.2831853f), hr = 6.0f + ph / 6.2831853f * 24.0f;
@@ -1466,12 +1469,14 @@ static void talk_npc(void)
             dlg_n = 1; dialog_start(0);
             break;
         }
-        if (cap_couro == 2) {   /* armadura pronta: agora sim o cemiterio (Capitulo 2) */
+        if (cap_couro == 2) {   /* armadura pronta: agora sim o cemiterio (Capitulo 2), mas so a noite */
             dlg_lines[0] = "A armadura lhe caiu bem. Agora ouça: há algo pior que lobos rondando Pedrafria.";
             dlg_lines[1] = "No cemitério de Valdrun, a nordeste, os mortos despertaram.";
             dlg_lines[2] = "O Senhor Draugr dorme no túmulo do fundo e só se levanta se os outros caírem.";
             dlg_lines[3] = "Ele é muito mais forte que os outros e guarda o Amuleto de Valdrun. Traga-o a mim.";
-            dlg_n = 4; dialog_start(63);
+            dlg_lines[4] = eh_noite() ? "E vá esta noite mesmo: de dia aquilo lá é só pedra e silêncio, os mortos só saem no escuro."
+                                      : "Mas só vá quando escurecer: de dia o cemitério dorme, os mortos só saem no escuro. Espere a noite.";
+            dlg_n = 5; dialog_start(63);
             break;
         }
         dlg_lines[0] = "Oito lobos... e um com esse tamanho todo? Um bicho assim não desce pra perto de vila à toa.";
@@ -1484,7 +1489,8 @@ static void talk_npc(void)
         dlg_n = 5; dialog_start(3);
         break;
     case 3:
-        dlg_lines[0] = "O cemitério fica a nordeste. Saia pelo portão leste e siga a placa da estrada.";
+        dlg_lines[0] = eh_noite() ? "O cemitério fica a nordeste. Saia pelo portão leste e siga a placa da estrada."
+                                  : "Ainda é dia. O cemitério só acorda no escuro — espere a noite e então vá a nordeste, pelo portão leste.";
         dlg_lines[1] = "Se o Senhor Draugr erguer os braços, afaste-se: aquele golpe derruba qualquer um.";
         dlg_n = 2; dialog_start(0);
         break;
@@ -1637,7 +1643,7 @@ static const char *objective(void)
         if (boss_dead) return "Pegue o amuleto no baú";
         if (cem_st >= CS_TREMOR || cem_kills >= CEM_GRAVES) return "Derrote o Senhor Draugr";
         if (cem_kills > 0 || cem_st > CS_CALM) { sprintf(buf, "Derrote os mortos (%d/%d)", cem_kills, CEM_GRAVES); return buf; }
-        return "Vá ao cemitério de Valdrun";
+        return eh_noite() ? "Vá ao cemitério de Valdrun" : "Espere a noite e vá ao cemitério";
     case 4: return "Leve o amuleto a Bjorn";
     default: return "Missão concluída";
     }
@@ -3405,6 +3411,21 @@ static void cemetery_update(float dt)
     if (cap1_sem_zumbis()) {   /* missao dos lobos: quem ja tinha saido volta para a terra */
         if (cem_st > CS_CALM && cem_st < CS_DONE) cemetery_reset();
         return;
+    }
+    {   /* a missao do cemiterio so inicia a noite: de dia as covas dormem e o
+           Senhor Draugr nao se levanta. Quem ja comecou a luta no escuro pode
+           terminar depois do amanhecer (cem_kills/cem_st guardam o comeco). */
+        static int cem_aviso_dia;
+        int comecou = cem_kills > 0 || cem_st > CS_CALM;
+        if (!eh_noite() && !comecou && !boss_dead) {
+            if (quest == 3 && dc < 32.0f && !cem_aviso_dia) {
+                cem_aviso_dia = 1;
+                notice_show("O CEMITÉRIO DORME DURANTE O DIA");
+            }
+            if (dc > 45.0f) cem_aviso_dia = 0;
+            return;
+        }
+        if (dc > 45.0f) cem_aviso_dia = 0;
     }
     for (i = 0; i < n_en; i++) {
         Enemy *e = &en[i];
@@ -7478,6 +7499,13 @@ void game_teleport(float x, float z, float yaw)
     pl.x = x; pl.z = z; pl.y = world_height(x, z); pl.yaw = yaw; cam_yaw = yaw;
 }
 
+/* teste no host (@hora no roteiro): pula o relogio para a hora pedida do dia atual */
+void game_hora(float hora)
+{
+    float dia = floorf(gtime / DIA_CICLO) * DIA_CICLO;
+    gtime = dia + fmodf((hora - 6.0f) / 24.0f + 1.0f, 1.0f) * DIA_CICLO;
+}
+
 void game_debug(char *buf, int len)
 {
     int alive = 0, i;
@@ -7489,7 +7517,8 @@ void game_debug(char *buf, int len)
     {   int vivos = 0, k;
         for (k = 0; k < n_en; k++)
             if (en[k].type == EN_BANDIT && (en[k].fl & EF_CAMP) && ((en[k].fl >> 8) & 3) == 0 && en[k].alive) vivos++;
-        snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), " camp0: vivos=%d bau=%d ouro=%d reset=%.0f sono=%.1f",
-                 vivos, camp_chests[0].opened, camp_ouro[0], camp_reset_t[0] > 0.0f ? camp_reset_t[0] - gtime : 0.0f, sono_t);
+        { int h, m; clock_hm(&h, &m);
+          snprintf(buf + strlen(buf), (size_t)(len - (int)strlen(buf)), " camp0: vivos=%d bau=%d ouro=%d reset=%.0f sono=%.1f hora=%02d:%02d cem=%d/%d",
+                   vivos, camp_chests[0].opened, camp_ouro[0], camp_reset_t[0] > 0.0f ? camp_reset_t[0] - gtime : 0.0f, sono_t, h, m, cem_st, cem_kills); }
     }
 }

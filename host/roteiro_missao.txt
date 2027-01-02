@@ -382,8 +382,11 @@
 38 none 0 0 0 0
 2 CROSS 0 0 0 0
 38 none 0 0 0 0
+2 CROSS 0 0 0 0
+38 none 0 0 0 0
 2 SQUARE 0 0 0 0
 38 none 0 0 0 0
+@hora 20.5
 @tp 529.3 486.1 2.10
 60 none 0 0 0 0
 

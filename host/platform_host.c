@@ -26,6 +26,7 @@ int host_frame;
 
 typedef struct { int frames; unsigned buttons; float lx, ly, rx, ry; int tp; } Step;
 extern void game_teleport(float x, float z, float yaw);
+extern void game_hora(float hora);
 static Step steps[2048];
 static int nsteps, cur_step, step_left;
 static int snaps[256], nsnaps;
@@ -70,6 +71,12 @@ int plat_init(void)
             if (!strncmp(line, "@tp", 3)) {
                 s.tp = 1; s.frames = 1;
                 sscanf(line + 3, "%f %f %f", &s.lx, &s.ly, &s.rx);
+                steps[nsteps++] = s; total_frames += 1;
+                continue;
+            }
+            if (!strncmp(line, "@hora", 5)) {
+                s.tp = 2; s.frames = 1;
+                sscanf(line + 5, "%f", &s.lx);
                 steps[nsteps++] = s; total_frames += 1;
                 continue;
             }
@@ -134,7 +141,8 @@ void plat_input(Input *in)
     }
     if (cur_step < nsteps) {
         Step *s = &steps[cur_step];
-        if (s->tp) { game_teleport(s->lx, s->ly, s->rx); step_left--; return; }
+        if (s->tp == 1) { game_teleport(s->lx, s->ly, s->rx); step_left--; return; }
+        if (s->tp == 2) { game_hora(s->lx); step_left--; return; }
         in->buttons = s->buttons;
         in->lx = s->lx; in->ly = s->ly; in->rx = s->rx; in->ry = s->ry;
         step_left--;
