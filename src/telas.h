@@ -955,6 +955,30 @@ static void draw_end(void)
    No plano final as faixas se recolhem, com a camera ja no ombro do heroi;
    o HUD so entra se o jogo for comecar ali — com o interrogatorio do Torvald
    pendente, a cena cai direto no dialogo e o HUD espera a liberacao. */
+
+/* cena antes da luta com chefe: faixas de cinema, nome do chefe como o das
+   vilas e aviso para pular; as faixas se recolhem com a camera voltando ao ombro */
+static void draw_boss_cut(void)
+{
+    float h = 72.0f * (1.0f - boss_cut_blend);
+    ui_modo(1, 0, 0);
+    if (h > 0.5f) {
+        ui_ret(0, 0, 1280, h, cor(0, 0, 0, 255));
+        ui_ret(0, 896.0f - h, 1280, h, cor(0, 0, 0, 255));
+    }
+    if (boss_cut_nome_t >= 0.0f && boss_cut_nome) {
+        float a = suave((boss_cut_t - boss_cut_nome_t) / 0.5f) * (1.0f - boss_cut_blend);
+        float w = ui_largura(52, boss_cut_nome, 0.20f);
+        ui_modo(a, 0, 0);
+        ui_faixa(640 - w * 0.5f - 160, 640, w + 320, 84, cor(6, 8, 11, 104), 0.28f, 0.72f);
+        ui_texto(640, 682, 52, boss_cut_nome, UC_TINTA, 1, 0.20f);
+        ui_fio(640 - 210, 726, 420, cor_a(UC_TINTA, 0.8f), 0.4f, 0.6f);
+        ui_losango(640, 726, 6, UC_TINTA);
+        ui_modo(1, 0, 0);
+    }
+    ui_texto(1240, 862, 22, "START: PULAR",
+             cor_a(cor(220, 214, 196, 200), 1.0f - boss_cut_blend), 2, 0.10f);
+}
 static void draw_cut(void)
 {
     float k = suave((cut_t - 15.0f) / 2.5f);            /* faixas recolhendo */

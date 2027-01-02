@@ -66,7 +66,7 @@ static void pior_mede(float dt)
 /* tipos                                                               */
 /* ------------------------------------------------------------------ */
 
-enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP, ST_CUT, ST_MAPA, ST_VIAGEM };
+enum { ST_TITLE, ST_PLAY, ST_DIALOG, ST_PAUSE, ST_DEAD, ST_END, ST_CREATE, ST_EQUIP, ST_SHOP, ST_CUT, ST_MAPA, ST_VIAGEM, ST_BOSSCUT };
 enum { EN_WOLF, EN_DRAUGR, EN_BANDIT,
        /* animais do pacote do lobo (Quaternius, CC0): pacificos, fogem e pastam;
           o touro so ataca se for provocado */
@@ -191,6 +191,7 @@ typedef struct {
     float stun_t, stop_t, open_t; /* stop_t: a arma do heroi prendeu nele; open_t: guarda aberta, dano maior */
     float poise, vx, vz;          /* equilibrio perdido; empurrao */
     float hop_t, orbit, orbit_t;  /* bandido saltando para tras; rodeia o jogador (sinal = lado) e por quanto tempo */
+    float esquiva_t, esquiva_cd, esquiva_x, esquiva_z;   /* lobo maior: salto de esquiva (tempo, recarga, direcao) */
     float flinch_cd, flinch_tm;   /* cansou de recuar: aguenta e responde */
     int flinch_n;
     float glint;                  /* brilho na arma um instante antes do golpe */
@@ -215,8 +216,8 @@ enum { EF_HOME = 1, EF_NIGHT = 2, EF_CEM = 4, EF_SLEEP = 8, EF_AMBIENT = 16,
 #define CAP1_X 467.0f
 #define CAP1_Z 430.0f
 #define LOBO_CHEFE_ESCALA 1.35f
-#define LOBO_CHEFE_VIDA 110.0f
-#define LOBO_CHEFE_DANO 13.0f
+#define LOBO_CHEFE_VIDA 150.0f
+#define LOBO_CHEFE_DANO 16.0f
 enum { CEM_BURIED, CEM_UP, CEM_KILLED };
 #define RISE_T   2.9f         /* duracao dos clipes de tools/build_rise.py e o instante do impacto */
 #define SLAM_T   1.6f
@@ -293,6 +294,13 @@ static float gtime;
 static unsigned anim_frame;   /* paridade para animacao distante a meia taxa (15 Hz, dt dobrado) */
 static float cam_yaw, cam_pitch, cam_dist, cam_dist_now = 3.4f;
 static float cut_t;   /* cutscene de chegada: segundos desde o comeco */
+/* cena antes da luta com chefe (lobo maior e Senhor Draugr): curta, pulavel,
+   camera apresenta o chefe, o nome aparece, a trilha epica entra e o controle
+   volta sem o jogador apanhar durante a cena */
+static float boss_cut_t, boss_cut_nome_t, boss_cut_pousou, boss_cut_blend;
+static int boss_cut_i = -1;
+static const char *boss_cut_nome;
+static void boss_cut_start(int i, const char *nome);
 static float shake_t;   /* tremida leve da tela quando o jogador apanha */
 static float dead_el;          /* ha quanto tempo o heroi caiu: a tela de morte espera o corpo chegar ao chao */
 static float cam_lx, cam_lz, cam_cai;   /* atraso da camera nos golpes e esquivas: o corpo avanca na tela e ela alcanca depois */
@@ -1382,8 +1390,7 @@ static void cap1_surge_chefe(void)
         e->yaw = atan2f(pl.x - e->x, pl.z - e->z);
         skin_play(&e->sa, CLIP_IDLE, 1, 1.0f);
     }
-    notice_show("UM LOBO MAIOR SURGE DA MATA!");
-    sfx_at(SFX_LOBO_ROSNA, CAP1_X, world_height(CAP1_X, CAP1_Z) + 0.8f, CAP1_Z - 16.0f, 100);
+    for (i = 0; i < n_en; i++) if (en[i].fl & EF_CHEFE_LOBO) boss_cut_start(i, "LOBO MAIOR");
 }
 
 /* Torvald barra o viajante na entrada: tres perguntas, respostas guardadas.
@@ -2012,6 +2019,7 @@ static void enemy_fresh(Enemy *e)
     e->stun_t = e->stop_t = e->open_t = e->poise = e->vx = e->vz = e->orbit = e->orbit_t = e->flinch_cd = e->flinch_tm =
         e->stuck = e->side_t = 0.0f;
     e->graze_t = e->flee_t = e->watch_t = e->vgo = e->vel = e->desvio_t = e->preso = e->tilt = e->roll = 0.0f; e->galope = 0;
+    e->esquiva_t = e->esquiva_cd = 0.0f;
     e->ox = e->x; e->oz = e->z;
     e->atk_cd = 0.8f;
 }
@@ -3496,7 +3504,7 @@ static void cemetery_update(float dt)
             q->kind = 1;
         }
     }
-    if (state != ST_PLAY) return;
+    if (state != ST_PLAY && state != ST_BOSSCUT) return;
     if (cem_t > 0.0f) cem_t -= dt;
     switch (cem_st) {
     case CS_CALM: case CS_WAVES:
@@ -3516,6 +3524,7 @@ static void cemetery_update(float dt)
             world_boss_tomb(&p, &a);
             notice_show("O TÚMULO DO SENHOR DRAUGR SE ABRE");
             sfx_at(SFX_PEDRA, p.x, p.y, p.z, 100);
+            if (boss >= 0) boss_cut_start(boss, "SENHOR DRAUGR");
         }
         break;
     case CS_TREMOR: {
@@ -3754,10 +3763,35 @@ static void beast_motion(Enemy *e, float d, float dt)
 }
 
 /* lobos e touro: bote de longe, morde e se afasta rodeando antes de voltar */
-static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float spd, float range, int livre, float dt)
+static void beast_fight(Enemy *e, int i, float d, float dx, float dz, float cd, float spd, float range, int livre, float dt)
 {
-    float len = kinds[e->type].atk_len, bote = e->type == EN_WOLF ? 3.3f : 3.1f, s = sinf(e->yaw), c = cosf(e->yaw);
+    int chefe = (e->fl & EF_CHEFE_LOBO) != 0;
+    float len = chefe ? 0.58f : kinds[e->type].atk_len, bote = e->type == EN_WOLF ? (chefe ? 3.9f : 3.3f) : 3.1f, s = sinf(e->yaw), c = cosf(e->yaw);
     if (e->foe) bote = range * 0.85f;
+    if (chefe && e->esquiva_t > 0.0f) {          /* salto de esquiva: de lado e um pouco para tras, olhando o heroi */
+        e->esquiva_t -= dt;
+        e->yaw = turn_to(e->yaw, atan2f(dx, dz), 10.0f * dt);
+        move_body(&e->x, &e->z, e->esquiva_x * 9.5f * dt, e->esquiva_z * 9.5f * dt, kinds[e->type].body);
+        e->move = 1.0f;
+        return;
+    }
+    if (chefe && e->esquiva_cd <= 0.0f && e->atk_anim <= 0.0f && pl.atk_t > 0.0f && d < 3.4f &&
+        pl.atk_el < atk_data[pl.atk_id].hit0 &&
+        fabsf(wrap_angle(atan2f(e->x - pl.x, e->z - pl.z) - pl.yaw)) < 0.95f && ernd() < 0.55f) {
+        /* viu o golpe comecar: salta para fora do alcance (nem sempre, e com
+           recarga -- depois do salto ele fica um instante sem atacar, janela
+           para o jogador acertar). O golpe que ele esquivou nao pega mais. */
+        float ux = dx / d, uz = dz / d, lado = ernd() < 0.5f ? 1.0f : -1.0f, vx, vz, vl;
+        vx = uz * lado * 0.85f - ux * 0.45f; vz = -ux * lado * 0.85f - uz * 0.45f;
+        vl = sqrtf(vx * vx + vz * vz) + 1e-4f;
+        e->esquiva_x = vx / vl; e->esquiva_z = vz / vl;
+        e->esquiva_t = 0.34f; e->esquiva_cd = 2.2f;
+        e->orbit_t = 0.0f;
+        if (e->atk_cd < 0.55f) e->atk_cd = 0.55f;
+        pl.atk_mask[i >> 5] |= 1u << (i & 31);
+        sfx_at(SFX_LOBO_ROSNA, e->x, e->y + 0.6f, e->z, 70);
+        return;
+    }
     if (e->atk_anim > 0.0f) {
         float el = len - e->atk_anim;
         if (el < len * 0.32f) e->yaw = turn_to(e->yaw, atan2f(dx, dz), 9.0f * dt);
@@ -3765,11 +3799,11 @@ static void beast_fight(Enemy *e, float d, float dx, float dz, float cd, float s
             float ux = d > 0.9f + kinds[e->type].body * 0.6f ? e->atk_k : 0.0f;
             move_body(&e->x, &e->z, s * ux * dt, c * ux * dt, kinds[e->type].body);
         }
-        if (e->atk_anim < dt * 1.5f && !e->foe) { e->orbit_t = e->type == EN_WOLF ? 0.5f + ernd() * 0.5f : 0.5f + ernd() * 0.5f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
+        if (e->atk_anim < dt * 1.5f && !e->foe) { e->orbit_t = chefe ? 0.3f + ernd() * 0.35f : 0.5f + ernd() * 0.5f; e->orbit = ernd() < 0.5f ? 1.0f : -1.0f; }
         return;
     }
     if (e->orbit_t > 0.0f && !e->foe && d < 7.0f) {          /* se afasta em curva */
-        float R = e->type == EN_WOLF ? 4.2f : 3.6f, k = clampf((d - R) * 0.7f, -1.0f, 1.0f), ux = dx / d, uz = dz / d, vx, vz, vl, v = spd * (e->type == EN_WOLF ? 0.72f : 0.4f);
+        float R = chefe ? 3.6f : e->type == EN_WOLF ? 4.2f : 3.6f, k = clampf((d - R) * 0.7f, -1.0f, 1.0f), ux = dx / d, uz = dz / d, vx, vz, vl, v = spd * (chefe ? 0.85f : e->type == EN_WOLF ? 0.72f : 0.4f);
         vx = uz * e->orbit * 0.8f + ux * k; vz = -ux * e->orbit * 0.8f + uz * k;
         vl = sqrtf(vx * vx + vz * vz) + 1e-4f;
         e->orbit_t -= dt;
@@ -3877,6 +3911,7 @@ static void update_enemies(float dt)
         if (e->flinch_cd > 0.0f) e->flinch_cd -= dt;
         if (e->flinch_tm > 0.0f) e->flinch_tm -= dt;
         if (e->glint > 0.0f) e->glint -= dt;
+        if (e->esquiva_cd > 0.0f) e->esquiva_cd -= dt;
         e->poise = e->poise > 12.0f * dt ? e->poise - 12.0f * dt : 0.0f;
         body_slide(&e->x, &e->z, &e->vx, &e->vz, kinds[e->type].body, dt);
 
@@ -3901,7 +3936,7 @@ static void update_enemies(float dt)
                 dmg *= 1.0f + 0.5f * nk; spd *= 1.0f + 0.35f * nk; aggro_r *= 1.0f + 0.6f * nk;
             }
             dmg *= 1.0f + 0.3f * (float)(e->lvl - 1);
-            if (e->fl & EF_CHEFE_LOBO) { dmg = LOBO_CHEFE_DANO; range *= LOBO_CHEFE_ESCALA; aggro_r = 20.0f; }
+            if (e->fl & EF_CHEFE_LOBO) { dmg = LOBO_CHEFE_DANO; range *= LOBO_CHEFE_ESCALA; aggro_r = 20.0f; spd *= 1.18f; cd = 0.78f; }   /* mais agil que os outros lobos */
         }
 
         {   /* som: rosnado/gemido ao ver o jogador, e o morto-vivo geme de vez em quando */
@@ -3975,7 +4010,7 @@ static void update_enemies(float dt)
             e->aim_t = 0.0f;
             if (d < 0.01f) d = 0.01f;
             j = e->atk != 0 || e->atk_anim > 0.0f;
-            if (kinds[e->type].beast) beast_fight(e, d, dx, dz, cd, spd, range, livre, dt);
+            if (kinds[e->type].beast) beast_fight(e, i, d, dx, dz, cd, spd, range, livre, dt);
             else enemy_fight(e, i, d, dx, dz, dmg, cd, spd, livre, edt, dt);
             if (!j && enemy_striking(e)) atacando++;
         } else if (is_animal(e->type)) {
@@ -6035,6 +6070,87 @@ static void cutscene_update(unsigned pressed, float dt)
     update_projectiles(dt);
 }
 
+
+/* cena antes da luta com chefe: a camera apresenta o chefe, ele encara o
+   heroi, o nome aparece na tela (como o das vilas) e a trilha epica entra.
+   Curta e pulavel (START/X); durante a cena ninguem apanha: os inimigos nao
+   sao atualizados e player_hit so vale em ST_PLAY. Sem falas novas. */
+#define BOSS_CUT_LOBO 4.6f
+static float suave(float t);   /* definida em telas.h */
+static void boss_cut_end(void)
+{
+    Enemy *e = boss_cut_i >= 0 ? &en[boss_cut_i] : 0;
+    if (e && e->alive) {
+        e->aggro = 1;
+        if (e->atk_cd < 0.8f) e->atk_cd = 0.8f;      /* um respiro antes do primeiro golpe */
+        cam_yaw = atan2f(e->x - pl.x, e->z - pl.z);  /* camera atras do heroi, de frente para o chefe */
+    }
+    cam_pitch = 0.2f;
+    pl.move = 0.0f; pl.spd = 0.0f;
+    state = ST_PLAY;
+}
+static void boss_cut_skip(void)
+{
+    Enemy *e = &en[boss_cut_i];
+    if (e->boss) {                                    /* tampa aberta, chefe de pe na frente do tumulo */
+        V3 p = world_cem_point(0.0f, -4.6f);
+        cem_lid_t = 1.0f; world_boss_lid(1.0f);
+        cem_st = CS_BOSS;
+        e->x = p.x; e->z = p.z; e->y = world_height(p.x, p.z);
+        e->rise = e->leap = e->slam = 0.0f; e->cem = CEM_UP;
+        e->yaw = atan2f(pl.x - e->x, pl.z - e->z);
+        skin_play(&e->sa, CLIP_IDLE, 0, 1.0f);
+    }
+    if (boss_cut_nome_t < 0.0f) boss_cut_nome_t = boss_cut_t;
+    boss_cut_end();
+}
+static void boss_cut_start(int i, const char *nome)
+{
+    if (state != ST_PLAY || i < 0) { notice_show(nome); return; }   /* carregando save: sem cena */
+    boss_cut_i = i; boss_cut_nome = nome;
+    boss_cut_t = 0.0f; boss_cut_nome_t = -1.0f; boss_cut_pousou = -1.0f; boss_cut_blend = 0.0f;
+    pl.move = 0.0f; pl.spd = 0.0f; pl.atk_t = 0.0f; pl.combo_queued = 0;
+    state = ST_BOSSCUT;
+}
+static void boss_cut_update(unsigned pressed, float dt)
+{
+    Enemy *e = &en[boss_cut_i];
+    float d = dist2d(pl.x, pl.z, e->x, e->z);
+    if (pressed & (BTN_START | BTN_CROSS)) { boss_cut_skip(); return; }
+    boss_cut_t += dt;
+    pl.move = 0.0f; pl.spd = 0.0f;
+    pl.yaw = turn_to(pl.yaw, atan2f(e->x - pl.x, e->z - pl.z), 3.0f * dt);
+    if (!e->boss) {                                   /* lobo maior: surge da mata e fecha ate encarar */
+        e->yaw = turn_to(e->yaw, atan2f(pl.x - e->x, pl.z - e->z), 4.0f * dt);
+        if (boss_cut_t < 2.8f && d > 6.5f) {
+            move_body(&e->x, &e->z, sinf(e->yaw) * 2.4f * dt, cosf(e->yaw) * 2.4f * dt, kinds[e->type].body);
+            e->move = 0.6f; e->vel = 2.4f;
+        } else { e->move = 0.0f; e->vel = 0.0f; }
+        e->y = world_height(e->x, e->z); e->ox = e->x; e->oz = e->z;
+        if (boss_cut_nome_t < 0.0f && boss_cut_t >= 1.2f) {
+            boss_cut_nome_t = boss_cut_t;
+            sfx_at(SFX_LOBO_ROSNA, e->x, e->y + 0.8f, e->z, 100);
+        }
+        boss_cut_blend = suave((boss_cut_t - (BOSS_CUT_LOBO - 0.9f)) / 0.9f);
+        if (boss_cut_t >= BOSS_CUT_LOBO) boss_cut_end();
+        return;
+    }
+    /* Senhor Draugr: a tampa se arrasta, ele sobe e salta para a frente do
+       tumulo (a mesma sequencia de sempre, agora enquadrada) */
+    cemetery_update(dt);
+    if (e->rise > 0.0f) rise_step(e, dt);
+    else if (e->leap > 0.0f) {
+        if (boss_cut_nome_t < 0.0f) boss_cut_nome_t = boss_cut_t;   /* rugido vem do rise_step */
+        leap_step(e, dt);
+    } else if (cem_st == CS_BOSS) {
+        if (boss_cut_pousou < 0.0f) boss_cut_pousou = boss_cut_t;
+        e->yaw = turn_to(e->yaw, atan2f(pl.x - e->x, pl.z - e->z), 3.0f * dt);
+        boss_cut_blend = suave((boss_cut_t - boss_cut_pousou) / 1.1f);
+        if (boss_cut_t - boss_cut_pousou >= 1.1f) boss_cut_end();
+    }
+    if (boss_cut_t > 14.0f) boss_cut_skip();          /* rede de seguranca */
+}
+
 #include "telas.h"      /* HUD, menus e telas */
 
 /* trabalho de fundo (ver plat_fundo): malhas dos personagens que estao chegando perto e o terreno que falta. Cada tarefa so comeca se couber no
@@ -6177,7 +6293,7 @@ void game_update(const Input *in, float dt)
         if (world_village_dist(pl.x, pl.z) > 45.0f) mus_vila_on = 0;   /* saiu de perto: a proxima entrada mostra o nome de novo */
         if (state == ST_TITLE || state == ST_CREATE) m = MUS_VILA;
         else if (!mus_liberada) m = MUS_NENHUMA;
-        else if ((boss_hold > 0.0f || cem_st == CS_TREMOR) && state == ST_PLAY) m = MUS_CHEFE;
+        else if (state == ST_BOSSCUT || ((boss_hold > 0.0f || cem_st == CS_TREMOR) && state == ST_PLAY)) m = MUS_CHEFE;
         else if (combat_hold > 0.0f) m = MUS_COMBATE;
         else m = mus_vila_on && world_village_dist(pl.x, pl.z) < 40.0f ? MUS_VILA : MUS_EXPLORA;
         audio_music(m);
@@ -6204,6 +6320,10 @@ void game_update(const Input *in, float dt)
         return;
     case ST_CUT:
         cutscene_update(pressed, dt);
+        return;
+    case ST_BOSSCUT:
+        boss_cut_update(pressed, dt);
+        update_projectiles(dt);
         return;
     case ST_EQUIP:
         update_equip(in, pressed, dt);
@@ -7139,6 +7259,32 @@ void game_render(void)
             cam.yaw = wrap_angle(cam.yaw + wrap_angle(pl.yaw - cam.yaw) * k);
             cam.pitch = lerpf(cam.pitch, pitch, k);
         }
+    } else if (state == ST_BOSSCUT && boss_cut_i >= 0) {
+        /* apresenta o chefe: camera de lado, aproximando devagar enquanto ele
+           encara o heroi; no fim desliza para o ombro do heroi (boss_cut_blend),
+           terminando na camera do gameplay, sem corte */
+        Enemy *e = &en[boss_cut_i];
+        float dx = e->x - pl.x, dz = e->z - pl.z, d = sqrtf(dx * dx + dz * dz) + 1e-4f;
+        float ux = dx / d, uz = dz / d, rx = uz, rz = -ux;
+        float dist = lerpf(e->boss ? 10.0f : 9.0f, e->boss ? 6.5f : 5.5f, suave(boss_cut_t / 3.0f));
+        float lado = lerpf(2.6f, -1.2f, suave(boss_cut_t / 3.5f));
+        float alt = e->boss ? 1.5f : 0.85f;
+        V3 look = v3(e->x, e->y + alt, e->z), dl;
+        cam.pos = v3(e->x - ux * dist + rx * lado, e->y + alt + 0.7f, e->z - uz * dist + rz * lado);
+        if (cam.pos.y < world_height(cam.pos.x, cam.pos.z) + 0.5f) cam.pos.y = world_height(cam.pos.x, cam.pos.z) + 0.5f;
+        dl = v3sub(look, cam.pos);
+        cam.yaw = atan2f(dl.x, dl.z);
+        cam.pitch = -asinf(clampf(dl.y / (v3len(dl) + 1e-6f), -1.0f, 1.0f));
+        if (boss_cut_blend > 0.0f) {
+            float fx = sinf(pl.yaw), fz = cosf(pl.yaw), qx = cosf(pl.yaw), qz = -sinf(pl.yaw);
+            float sh = cam_mode ? 0.55f : 0.62f, ht = cam_mode ? 1.55f : 1.64f;
+            float gd = cam_mode ? cam_dist : 1.85f, pitch = 0.2f, k = boss_cut_blend;
+            V3 alvo = v3(pl.x - qx * sh, pl.y + ht, pl.z - qz * sh);
+            V3 fim = v3(alvo.x - fx * cosf(pitch) * gd, alvo.y + sinf(pitch) * gd, alvo.z - fz * cosf(pitch) * gd);
+            cam.pos = v3add(cam.pos, v3scale(v3sub(fim, cam.pos), k));
+            cam.yaw = wrap_angle(cam.yaw + wrap_angle(pl.yaw - cam.yaw) * k);
+            cam.pitch = lerpf(cam.pitch, pitch, k);
+        }
     } else if (previa) {
         /* heroi a direita da tela; no equipamento a camera segue a direcao em que se jogava. Na criacao ela chega perto do rosto quando se
            escolhe cabelo, pele ou barba */
@@ -7507,6 +7653,7 @@ void game_render(void)
     case ST_PAUSE: draw_pause(); break;
     case ST_DIALOG: draw_dialog(); break;
     case ST_CUT: draw_cut(); break;
+    case ST_BOSSCUT: draw_boss_cut(); break;
     case ST_SHOP: draw_shop(); break;
     case ST_DEAD: draw_dead(); break;
     case ST_END: draw_end(); break;
