@@ -82,7 +82,7 @@ void plat_tree_sprite(float sx, float sy, float hw, float hh, float q, int cell,
 /* ---------- desenho 2D: HUD e menus (usar as funcoes de ui.h) ----------
    Vai para o fim do quadro, por cima de tudo, com transparencia. A ordem e: formas de cor; icones; letras e mascaras; formas do topo. Dentro
    de cada grupo vale a ordem das chamadas. x, y em pixels da tela, u, v em pontos do atlas (ui_data.h), a = 0..128 */
-enum { UI_FORMA, UI_ICONE, UI_CINZA, UI_LETRA, UI_MASC, UI_TOPO };
+enum { UI_FORMA, UI_ICONE, UI_CINZA, UI_LETRA, UI_MASC, UI_TOPO, UI_GANHO };   /* UI_GANHO: multiplica a imagem (contraste), por cima de tudo */
 typedef struct { float x, y, u, v; unsigned char r, g, b, a; } UiV;
 void plat_ui_quad(int camada, const UiV *v);                      /* 4 vertices em tira: a cor varia entre eles */
 void plat_ui_rect(int camada, const UiV *a, const UiV *b);        /* cantos opostos; uma cor so (a do primeiro) */

@@ -1296,9 +1296,9 @@ static u64 ui_tex0(int cam)
 
 static void ui_flush(void)
 {
-    static const unsigned char grupo[6] = { 0, 1, 1, 2, 2, 3 };
+    static const unsigned char grupo[7] = { 0, 1, 1, 2, 2, 3, 4 };
     /* o ponto de amostra do GS fica no canto do pixel: meio pixel a menos poe ele no meio, e cada pixel junta certinho 2x2 pontos do atlas */
-    int ox = gs->OffsetX - 8, oy = gs->OffsetY - 8, g, i, k, n[4] = { 0, 0, 0, 0 }, alto[4] = { 0, 0, 0, 0 };
+    int ox = gs->OffsetX - 8, oy = gs->OffsetY - 8, g, i, k, n[5] = { 0, 0, 0, 0, 0 }, alto[5] = { 0, 0, 0, 0, 0 };
     u64 *p, *p0, qf = fbits(1.0f) << 32;
     GSQUEUE *q = gs->CurQueue;
     if (!nui) return;
@@ -1319,7 +1319,7 @@ static void ui_flush(void)
         n[g]++;
         for (k = 0; k < ((uicam[i] & 0x80) ? 2 : 4); k++) if (a->v[k] > alto[g]) alto[g] = a->v[k];
     }
-    for (g = 0; g < 4; g++) {
+    for (g = 0; g < 5; g++) {
         int tex = g == 1 || g == 2, nq = 0, prim = -1, cam = -1;
         if (!n[g]) continue;
         if (tex) {
@@ -1327,7 +1327,7 @@ static void ui_flush(void)
             ui_send(g == 2, lin > max_ ? max_ : lin);
             npc_img = 0;                                   /* a roupa que estava na vaga saiu */
         }
-        for (i = 0; i < nui; i++) if (grupo[uicam[i] & 7] == g) nq += (uicam[i] & 0x80) ? (tex ? 7 : 4) : (tex ? 14 : 9);
+        for (i = 0; i < nui; i++) if (grupo[uicam[i] & 7] == g) nq += ((uicam[i] & 0x80) ? (tex ? 7 : 4) : (tex ? 14 : 9)) + (g == 4);   /* ganho: +1 do ALPHA */
         if ((u32)q->pool_cur + (u32)nq * 16 + 4096 >= (u32)q->pool_max[q->dbuf]) break;      /* nao cabe: melhor sem o resto do que estourar */
         p = p0 = gsKit_heap_alloc(gs, nq, nq * 16, GIF_AD);
         if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(nq); *p++ = GIF_AD; }
@@ -1336,6 +1336,12 @@ static void ui_flush(void)
             int c = uicam[i] & 7, ret = uicam[i] & 0x80;
             if (grupo[c] != g) continue;
             if (tex && c != cam) { *p++ = ui_tex0(c); *p++ = GS_TEX0_1; cam = c; }
+            if (c == UI_GANHO) {   /* (Cd - 0) * FIX + Cd: multiplica a imagem; r = 0 inverte para escurecer */
+                int fix = (int)(a->c[0] >> 24);
+                if (a->c[0] & 0xff) { *p++ = GS_SETREG_ALPHA(1, 2, 2, 1, fix); }
+                else { *p++ = GS_SETREG_ALPHA(2, 1, 2, 1, fix); }
+                *p++ = GS_ALPHA_1;
+            }
             if (ret) {
                 if (prim != 1) { *p++ = GS_SETREG_PRIM(GS_PRIM_PRIM_SPRITE, 0, tex, 0, 1, 0, 1, 0, 0); *p++ = GS_PRIM; prim = 1; }
                 *p++ = (u64)a->c[0] | qf; *p++ = GS_RGBAQ;
@@ -1349,8 +1355,9 @@ static void ui_flush(void)
         ad_close(p0, p, nq);
     }
     nui = 0;
-    p = p0 = gsKit_heap_alloc(gs, 2, 2 * 16, GIF_AD);
-    if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(2); *p++ = GIF_AD; }
+    p = p0 = gsKit_heap_alloc(gs, 3, 3 * 16, GIF_AD);
+    if (p0 == gs->CurQueue->last_tag) { *p++ = GIF_TAG_AD(3); *p++ = GIF_AD; }
+    *p++ = GS_SETREG_ALPHA(0, 1, 0, 1, 0); *p++ = GS_ALPHA_1;   /* volta ao normal (o ganho mexeu) */
     *p++ = GS_SETREG_ZBUF(gs->ZBuffer / 8192, gs->PSMZ, 0); *p++ = GS_ZBUF_1;
     *p++ = GS_SETREG_TEST(gs->Test->ATE, gs->Test->ATST, gs->Test->AREF, gs->Test->AFAIL, gs->Test->DATE, gs->Test->DATM, gs->Test->ZTE, gs->Test->ZTST);
     *p++ = GS_TEST_1;

@@ -38,7 +38,7 @@ typedef struct {
     float gain, target;
 } Stream;
 
-static int ok, music_ok, music_vol = 70, want_mus = -1, active, underruns;
+static int ok, music_ok, music_vol = 70, sfx_vol = 100, voz_vol = 100, want_mus = -1, active, underruns;
 static audsrv_adpcm_t sfx[SFX_COUNT];
 static int sfx_loaded[SFX_COUNT];
 static unsigned int mus_lsn[MUS_COUNT], mus_size[MUS_COUNT];
@@ -144,7 +144,9 @@ void audio_sfx(int id, int vol, int pan)
 {
     int ch;
     if (!ok || id < 0 || id >= SFX_COUNT || !sfx_loaded[id] || vol <= 0) return;
+    vol = vol * sfx_vol / 100;                            /* volume dos efeitos das opcoes */
     if (vol > 100) vol = 100;
+    if (vol <= 0) return;
     if (pan < -100) pan = -100;
     if (pan > 100) pan = 100;
     ch = audsrv_ch_play_adpcm(-1, &sfx[id]);
@@ -193,7 +195,12 @@ static int voz_amostra(int idx)
 
 void audio_music(int mus) { if (mus >= -1 && mus < MUS_COUNT) want_mus = mus; }
 
-void audio_music_volume(int vol) { music_vol = vol < 0 ? 0 : vol > 100 ? 100 : vol; }
+void audio_volumes(int musica, int efeitos, int vozes)
+{
+    music_vol = musica < 0 ? 0 : musica > 100 ? 100 : musica;
+    sfx_vol = efeitos < 0 ? 0 : efeitos > 100 ? 100 : efeitos;
+    voz_vol = vozes < 0 ? 0 : vozes > 100 ? 100 : vozes;
+}
 
 /* mistura 'bytes' (multiplo de 4) das faixas no mixbuf */
 static void mix(int bytes)
@@ -241,7 +248,7 @@ static void mix(int bytes)
             int idx = (int)voz_fase;
             float fr = voz_fase - idx;
             int a = voz_amostra(idx), b = voz_amostra(idx + 1);
-            int v = (int)((a + (b - a) * fr) * 0.9f);
+            int v = (int)((a + (b - a) * fr) * 0.9f * (float)voz_vol / 100.0f);   /* volume das vozes das opcoes */
             int l = mixbuf[i * 2] + v, r = mixbuf[i * 2 + 1] + v;
             mixbuf[i * 2] = (short)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
             mixbuf[i * 2 + 1] = (short)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);

@@ -15,7 +15,6 @@ int  vu1_skin_ready(void);           /* no PC os personagens vao pelo EE (a VU1 
 #define vu1_skin_ready vu1_ready
 #endif
 void vu1_set_enabled(int on);
-int  vu1_enabled(void);
 
 /* ---- construcao de malhas (na carga do jogo) ----
    cada vertice e um canto de triangulo (3 vertices por triangulo, em ordem) */

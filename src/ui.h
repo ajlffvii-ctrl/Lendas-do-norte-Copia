@@ -25,6 +25,7 @@ void ui_grad(float x, float y, float w, float h, Cor se, Cor sd, Cor ie, Cor id)
 void ui_faixa(float x, float y, float w, float h, Cor c, float ini, float fim);        /* some nas pontas: cheia entre ini e fim (0..1) */
 void ui_poli(const float (*p)[2], int n, Cor c);                                       /* poligono convexo, com a borda suave */
 void ui_topo(float x, float y, float w, float h, Cor c);                               /* por cima de tudo */
+void ui_ganho(float k);                                                                /* tela toda x k (k > 1 clareia com contraste, k < 1 escurece) */
 
 /* mascaras (junto com as letras, na ordem das chamadas) */
 void ui_masc_q(int id, float x, float y, float w, float h, Cor c, int espelho);        /* espelho: 1 na horizontal, 2 na vertical */

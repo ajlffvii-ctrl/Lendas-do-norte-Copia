@@ -137,7 +137,6 @@ int vu1_init(void) { return 0; }
 int vu1_ready(void) { return vprof(); }
 int vu1_active(void) { return vprof(); }
 void vu1_set_enabled(int on) { (void)on; }
-int vu1_enabled(void) { return 0; }
 int vu1_mesh_begin(int max_verts) { return build_start(max_verts, 1); }
 int vu1_mesh_begin2(int max_tris) { return build_start(max_tris * 3, 0); }
 void vu1_mesh_tri(int kind)

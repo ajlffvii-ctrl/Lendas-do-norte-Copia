@@ -252,8 +252,15 @@ static SkinAnim en_legs[MAX_EN];   /* pernas dos bandidos rodeando o jogador */
 static SkinAnim pl_legs;      /* pernas do heroi: atacar andando e andar de lado com o alvo fixado */
 static Cloth pl_cloth, npc_cloth;
 static Flap pl_flap;       /* aba de pano da armadura de ferro (tecido simulado) */
-static int cam_mode;   /* 0 = colada no ombro, 1 = afastada */
 static int show_perf;
+/* opcoes do jogador (tela de opcoes, na pausa e no titulo): vao no save no campo
+   que era da camera afastada, empacotadas com marca (save antigo sem marca = padrao) */
+static int opt_musica = 7, opt_efeitos = 10, opt_vozes = 10;   /* volumes 0..10 */
+static int opt_sens = 5;                                       /* sensibilidade da camera 1..10 */
+static int opt_inverter;                                       /* eixo vertical da camera invertido */
+static int opt_brilho = 5;                                     /* 0..10, 5 = neutro */
+#define N_FILTRO 8
+static void opcoes_aplica(void) { audio_volumes(opt_musica * 10, opt_efeitos * 10, opt_vozes * 10); }
 static float fps_avg = 60.0f;
 static float dlg_blend;   /* 0 = camera de jogo, 1 = close no rosto do NPC */
 static int dlg_cam = -1;  /* de quem e esse rosto (como dlg_who): fica o mesmo enquanto a camera volta, depois que a conversa acabou */
@@ -292,7 +299,7 @@ static Particle pt[MAX_PT];
 static int state;
 static float gtime;
 static unsigned anim_frame;   /* paridade para animacao distante a meia taxa (15 Hz, dt dobrado) */
-static float cam_yaw, cam_pitch, cam_dist, cam_dist_now = 3.4f;
+static float cam_yaw, cam_pitch, cam_dist_now = 1.85f;
 static float cut_t;   /* cutscene de chegada: segundos desde o comeco */
 /* cena antes da luta com chefe (lobo maior e Senhor Draugr): curta, pulavel,
    camera apresenta o chefe, o nome aparece, a trilha epica entra e o controle
@@ -1158,7 +1165,6 @@ void game_init(void)
     pl.maxhp = 100; pl.maxmp = 60; pl.maxsp = 100;
     pl.level = 1; pl.potions = 3; pl.mpots = 1; pl.spots = 1; pl.arrows = 20; pl.bow_mode = 0;
     reset_player();
-    cam_dist = 3.4f;
 
     npc_x = VILLAGE_X - 1.0f;
     npc_z = VILLAGE_Z + 3.5f;
@@ -1723,7 +1729,7 @@ typedef struct {
     int sq_state[N_SQ], sq_count[N_SQ];
     unsigned char owned[V1_ITEMS];
     signed char equipped[V1_CATS];
-    int filtro, cam_mode;
+    int filtro, opcoes;          /* opcoes empacotadas (era cam_mode; ver opcoes_empacota) */
     /* versao 2 */
     unsigned char owned2[8];          /* itens a partir de V1_ITEMS */
     signed char bow_eq, bow_mode;
@@ -1767,6 +1773,36 @@ static int save_valid(const SaveData *d, int n)
     return n == sz && d->size == sz && d->sum == save_sum(d, sz);
 }
 
+/* opcoes no campo que era da camera afastada: 4 bits por valor e a marca 0x4F no
+   topo; save de antes (0 ou 1 ali) nao tem marca e fica com o padrao */
+static int opcoes_empacota(void)
+{
+    return (0x4F << 24) | (opt_musica & 15) | (opt_efeitos & 15) << 4 | (opt_vozes & 15) << 8
+         | (opt_sens & 15) << 12 | (opt_brilho & 15) << 16 | (opt_inverter != 0) << 20 | (show_perf != 0) << 21;
+}
+static int clamp10(int v) { return v < 0 ? 0 : v > 10 ? 10 : v; }
+static void opcoes_desempacota(int p)
+{
+    if ((p >> 24 & 255) != 0x4F) return;                 /* save antigo: padrao */
+    opt_musica = clamp10(p & 15); opt_efeitos = clamp10(p >> 4 & 15); opt_vozes = clamp10(p >> 8 & 15);
+    opt_sens = p >> 12 & 15; if (opt_sens < 1) opt_sens = 1; if (opt_sens > 10) opt_sens = 10;
+    opt_brilho = clamp10(p >> 16 & 15);
+    opt_inverter = p >> 20 & 1; show_perf = p >> 21 & 1;
+}
+/* fechar a tela de opcoes grava so filtro e opcoes no jogo salvo que ja existe
+   (sem tocar no progresso); sem save, valem na memoria ate a primeira gravacao */
+static void opcoes_grava(void)
+{
+    SaveData d;
+    int n;
+    if (!save_exists) return;
+    n = plat_save_read(&d, (int)sizeof(d));
+    if (!save_valid(&d, n)) return;
+    d.filtro = filtro; d.opcoes = opcoes_empacota();
+    d.sum = save_sum(&d, n);
+    plat_save_write(&d, n);
+}
+
 /* devolve o motivo do problema, ou 0 se gravou */
 static const char *game_save(void)
 {
@@ -1786,7 +1822,7 @@ static const char *game_save(void)
     for (i = 0; i < V1_CATS; i++) d.equipped[i] = (signed char)equipped[i];
     d.hood_eq = (signed char)(equipped[EQ_HOOD] + 1);
     d.bow_eq = (signed char)equipped[EQ_BOW]; d.bow_mode = (signed char)pl.bow_mode; d.arrows = pl.arrows;
-    d.filtro = filtro; d.cam_mode = cam_mode;
+    d.filtro = filtro; d.opcoes = opcoes_empacota();
     for (i = 0; i < 4; i++) d.atalho[i] = (signed char)atalho[i];
     d.iris = hero_iris;
     memcpy(d.rosto, hero_rosto.v, N_ROSTO); memcpy(d.corpo, hero_corpo, N_CORPO); memcpy(d.marca, hero_marca, LM_N); d.linho = hero_linho;
@@ -1813,6 +1849,15 @@ static void save_probe(void)
 {
     SaveData d;
     save_exists = save_valid(&d, plat_save_read(&d, (int)sizeof(d)));
+    if (save_exists) {                                   /* opcoes valem ja no titulo */
+        filtro = d.filtro >= 0 && d.filtro < N_FILTRO ? d.filtro : 0;
+        opcoes_desempacota(d.opcoes);
+    }
+    opcoes_aplica();
+#ifdef HOST_BUILD
+    if (getenv("FILTRO")) filtro = atoi(getenv("FILTRO")) % N_FILTRO;      /* previa dos filtros */
+    if (getenv("BRILHO")) opt_brilho = clamp10(atoi(getenv("BRILHO")));
+#endif
 }
 
 /* o lugar mais perto onde da para ficar de pe */
@@ -1932,7 +1977,7 @@ static int game_load(void)
             }
         }
     }
-    filtro = d.filtro & 3; cam_mode = d.cam_mode & 1;
+    /* filtro e opcoes ja vieram do save_probe (mexer neles no titulo vale na hora) */
     cam_yaw = pl.yaw; cam_pitch = 0.2f;
     state = ST_PLAY;
     cur_place = world_place_at(pl.x, pl.z);
@@ -3010,12 +3055,12 @@ static void update_player(const Input *in, unsigned pressed, float dt)
     float rx = -cosf(cam_yaw), rz = sinf(cam_yaw);
     float wx, wz, gh, ox = pl.x, oz = pl.z;
 
-    /* camera */
-    if (pressed & BTN_L3) cam_mode ^= 1;
+    /* camera (sempre no ombro; sensibilidade e eixo das opcoes) */
     update_lock(in, pressed, dt);
     if (lock_t < 0) {
-        cam_yaw = wrap_angle(cam_yaw + in->rx * 2.6f * dt);
-        cam_pitch = clampf(cam_pitch + in->ry * 1.6f * dt, -0.3f, 0.9f);
+        float sens = 0.4f + 0.12f * (float)opt_sens;      /* 5 = como sempre foi */
+        cam_yaw = wrap_angle(cam_yaw + in->rx * 2.6f * sens * dt);
+        cam_pitch = clampf(cam_pitch + (opt_inverter ? -in->ry : in->ry) * 1.6f * sens * dt, -0.3f, 0.9f);
     }
     fx = sinf(cam_yaw); fz = cosf(cam_yaw);
     rx = -cosf(cam_yaw); rz = sinf(cam_yaw);
@@ -6008,7 +6053,7 @@ static void cutscene_end(int natural)
         /* mesma camera do primeiro quadro de jogo: sem salto de posicao, angulo
            nem distancia (cam_dist_now ja no valor que o gameplay vai pedir) */
         cam_yaw = pl.yaw;
-        cam_dist_now = cam_mode ? cam_dist : 1.85f;
+        cam_dist_now = 1.85f;
         cam_lx = cam_lz = cam_cai = 0.0f;
     }
     pl.move = 0.0f; pl.spd = 0.0f;
@@ -6334,17 +6379,29 @@ void game_update(const Input *in, float dt)
     if (notice_t > 0.0f) notice_t -= dt;
 
     switch (state) {
-    case ST_TITLE:
+    case ST_TITLE: {
+        int n = save_exists ? 3 : 2, lado, v;
         cam_yaw = wrap_angle(cam_yaw + 0.12f * dt);
-        if (save_exists) { if (seta(in, pressed, 0)) titulo_row ^= 1; }
-        else titulo_row = 1;
-        if ((pressed & BTN_CROSS) && titulo_row == 0) {
-            if (game_load()) return;
-        } else if (pressed & (BTN_START | BTN_CROSS)) {
-            cria_abre(0);
+        if (titulo_opcoes) {                             /* opcoes ja no titulo, as mesmas da pausa */
+            v = seta(in, pressed, &lado);
+            if (pressed & (BTN_CIRCLE | BTN_START)) { titulo_opcoes = 0; opcoes_grava(); }
+            else {
+                if (v) op_row = (op_row + N_OPC + v) % N_OPC;
+                if (lado || (pressed & BTN_CROSS)) opcao_muda(lado ? lado : 1);
+            }
+        } else {
+            v = seta(in, pressed, 0);
+            if (v) titulo_row = (titulo_row + n + v) % n;
+            if (titulo_row >= n) titulo_row = n - 1;
+            if (pressed & (BTN_START | BTN_CROSS)) {
+                if (titulo_row == n - 1) { titulo_opcoes = 1; op_row = 0; }
+                else if (save_exists && titulo_row == 0) { if (game_load()) return; }
+                else cria_abre(0);
+            }
         }
         update_projectiles(dt);
         return;
+    }
     case ST_CREATE:
         update_create(in, pressed, dt);
         return;
@@ -7279,8 +7336,8 @@ void game_render(void)
             /* destino: a formula da camera de jogo (ombro, altura e distancia
                do modo atual, pitch 0.2), com o heroi parado onde a cena o deixou */
             float k = suave((cut_t - 15.0f) / (CUT_LEN - 15.0f));
-            float sh = cam_mode ? 0.55f : 0.62f, ht = cam_mode ? 1.55f : 1.64f;
-            float dist = cam_mode ? cam_dist : 1.85f, pitch = 0.2f;
+            float sh = 0.62f, ht = 1.64f;
+            float dist = 1.85f, pitch = 0.2f;
             V3 alvo = v3(pl.x - rx * sh, pl.y + ht, pl.z - rz * sh);
             V3 fim = v3(alvo.x - fx * cosf(pitch) * dist,
                         alvo.y + sinf(pitch) * dist,
@@ -7312,8 +7369,8 @@ void game_render(void)
         cam.pitch = -asinf(clampf(dl.y / (v3len(dl) + 1e-6f), -1.0f, 1.0f));
         if (boss_cut_blend > 0.0f) {
             float fx = sinf(pl.yaw), fz = cosf(pl.yaw), qx = cosf(pl.yaw), qz = -sinf(pl.yaw);
-            float sh = cam_mode ? 0.55f : 0.62f, ht = cam_mode ? 1.55f : 1.64f;
-            float gd = cam_mode ? cam_dist : 1.85f, pitch = 0.2f, k = boss_cut_blend;
+            float sh = 0.62f, ht = 1.64f;
+            float gd = 1.85f, pitch = 0.2f, k = boss_cut_blend;
             V3 alvo = v3(pl.x - qx * sh, pl.y + ht, pl.z - qz * sh);
             V3 fim = v3(alvo.x - fx * cosf(pitch) * gd, alvo.y + sinf(pitch) * gd, alvo.z - fz * cosf(pitch) * gd);
             cam.pos = v3add(cam.pos, v3scale(v3sub(fim, cam.pos), k));
@@ -7340,7 +7397,7 @@ void game_render(void)
         }
 #endif
     } else {
-        float gh, hd, dist = cam_dist;
+        float gh, hd, dist = 1.85f;
         int i;
         cam.yaw = cam_yaw;
         cam.pitch = cam_pitch;
@@ -7352,9 +7409,9 @@ void game_render(void)
         /* sobre o ombro direito (mirando com o arco: mais perto do ombro) */
         {
             static float aimk, luta, luta_t, rola, trava, tapa;
-            float sh = cam_mode ? 0.55f : 0.62f, ht = cam_mode ? 1.55f : 1.64f, lk;
+            float sh = 0.62f, ht = 1.64f, lk;
             aimk += ((pl.aim_t > 0.0f ? 1.0f : 0.0f) - aimk) * clampf(6.0f * g_dt, 0.0f, 1.0f);
-            dist = cam_mode ? cam_dist : 1.85f;
+            dist = 1.85f;
             /* em luta a camera do ombro recua para o corpo inteiro aparecer; no rolamento, desce um pouco junto */
             if (state == ST_PLAY && fighting()) luta_t = 2.2f;
             else if (luta_t > 0.0f) luta_t -= g_dt;
@@ -7364,7 +7421,7 @@ void game_render(void)
             trava += ((state == ST_PLAY && lock_t >= 0 && armed() ? 1.0f : 0.0f) - trava) * clampf(5.0f * g_dt, 0.0f, 1.0f);
             cam.yaw += 0.15f * trava * (1.0f - aimk);         /* alvo travado: um pouco de lado, para um nao tapar o outro */
             sh = lerpf(sh, 0.78f, lk);
-            if (!cam_mode) { dist = lerpf(dist, 2.75f, lk); ht = lerpf(ht, 1.56f, lk); }
+            dist = lerpf(dist, 2.75f, lk); ht = lerpf(ht, 1.56f, lk);
             dist += 0.35f * rola; ht -= 0.24f * rola;
             /* derrubado ou morto: recua e desce para mostrar o corpo no chao */
             cam_cai += ((state == ST_DEAD || (state == ST_PLAY && pl.stun_t > 0.45f && pl.stun_clip == CLIP_DOWN) ? 1.0f : 0.0f) - cam_cai)
@@ -7734,10 +7791,28 @@ void game_render(void)
         { int n_ = (int)strlen(pb); snprintf(pb + n_, sizeof(pb) - n_, "  VU REINICIOU %d GS %d", vu1_hang_count, plat_gpu_resets); }
         ui_texto(1240, 268, 20, pb, am, 2, 0.0f);
     }
+    /* filtro de imagem (opcoes): veus e ganho multiplicativo do GS, um passe de
+       tela cheia cada um - barato mesmo no PS2 real. Os quatro primeiros sao os
+       de sempre (save antigo guarda o numero); os novos miram TV moderna, que
+       lava os pretos e esfria/esquenta a imagem no upscale */
     if (filtro == 1 || filtro == 2) {     /* linhas da TV: escurecem uma linha a cada 3 ou 4 */
         float yy, passo_ = filtro == 1 ? 6.0f : 8.0f;
         for (yy = 0; yy < 896.0f; yy += passo_) ui_topo(0, yy, 1280, 2, cor(0, 0, 0, filtro == 1 ? 150 : 84));
-    } else if (filtro == 3) ui_topo(0, 0, 1280, 896, cor(255, 150, 60, 22));
+    } else if (filtro == 3) ui_topo(0, 0, 1280, 896, cor(255, 150, 60, 22));          /* QUENTE */
+    else if (filtro == 4) ui_ganho(1.18f);                                            /* CONTRASTE: preto continua preto, claro sobe */
+    else if (filtro == 5) { ui_topo(0, 0, 1280, 896, cor(255, 176, 92, 16)); ui_ganho(1.10f); }   /* VIVIDO */
+    else if (filtro == 6) { ui_topo(0, 0, 1280, 896, cor(92, 140, 255, 20)); ui_ganho(0.97f); }   /* FRIO */
+    else if (filtro == 7) {                                                           /* CINEMA: vinheta e cor contida */
+        Cor v = cor(0, 0, 0, 120), z = cor(0, 0, 0, 0);
+        ui_grad(0, 0, 1280, 150, v, v, z, z);
+        ui_grad(0, 746, 1280, 150, z, z, v, v);
+        ui_grad(0, 0, 190, 896, v, z, v, z);
+        ui_grad(1090, 0, 190, 896, z, v, z, v);
+        ui_topo(0, 0, 1280, 896, cor(128, 128, 128, 14));
+        ui_ganho(1.06f);
+    }
+    if (opt_brilho != 5)                  /* brilho das opcoes: veu preto ou branco */
+        ui_topo(0, 0, 1280, 896, opt_brilho < 5 ? cor(0, 0, 0, (5 - opt_brilho) * 16) : cor(255, 255, 255, (opt_brilho - 5) * 11));
 #ifdef HOST_BUILD
     if (getenv("PERFILQ")) {
         extern int host_frame;

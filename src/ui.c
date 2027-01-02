@@ -50,6 +50,13 @@ static void rect(int cam, float x, float y, float w, float h, float u0, float v0
 /* ---------- formas ---------- */
 void ui_ret(float x, float y, float w, float h, Cor c) { rect(UI_FORMA, x, y, w, h, 0, 0, 0, 0, c); }
 void ui_topo(float x, float y, float w, float h, Cor c) { rect(UI_TOPO, x, y, w, h, 0, 0, 0, 0, c); }
+/* ganho multiplicativo na tela toda: r = 255 sobe, r = 0 desce, a = quanto (0..255 = 0..1 de ganho) */
+void ui_ganho(float k)
+{
+    float d = k - 1.0f;
+    if (d > -0.004f && d < 0.004f) return;
+    rect(UI_GANHO, 0, 0, 1280, 896, 0, 0, 0, 0, cor(d > 0.0f ? 255 : 0, 0, 0, (int)(fabsf(d) * 255.0f + 0.5f)));
+}
 void ui_grad(float x, float y, float w, float h, Cor se, Cor sd, Cor ie, Cor id)
 {
     quad(UI_FORMA, vert(x, y, 0, 0, se), vert(x + w, y, 0, 0, sd), vert(x, y + h, 0, 0, ie), vert(x + w, y + h, 0, 0, id));

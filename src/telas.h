@@ -267,7 +267,7 @@ static void hud_mira(void)
         ui_traco(640, 448 - g - 14, 640, 448 - g, 2.6f, c); ui_traco(640, 448 + g, 640, 448 + g + 14, 2.6f, c);
         return;
     }
-    if (lock_t < 0) { if (cam_mode == 0) { ui_losango(640, 448, 5.0f, cor(0, 0, 0, 110)); ui_losango(640, 448, 3.2f, cor_a(UC_BRANCO, 0.8f)); } return; }
+    if (lock_t < 0) { ui_losango(640, 448, 5.0f, cor(0, 0, 0, 110)); ui_losango(640, 448, 3.2f, cor_a(UC_BRANCO, 0.8f)); return; }
     if (!r_project(v3(en[lock_t].x, en[lock_t].y + target_height(&en[lock_t]), en[lock_t].z), &sx, &sy)) return;
     sx *= e; sy *= e;
     ui_traco(sx, sy - 12, sx + 12, sy, 2.4f, UC_BRANCO); ui_traco(sx + 12, sy, sx, sy + 12, 2.4f, UC_BRANCO);
@@ -574,8 +574,10 @@ static void carta_abre(void);
 static void cria_abre(int pausa);
 /* pagina da direita: 0 situacao, 1 missoes, 2 controles, 3 opcoes */
 static int pm_pagina(int r) { return r == PM_MISSOES ? 1 : r == PM_CONTROLES ? 2 : r == PM_OPCOES ? 3 : 0; }
-static const char *const filtro_nome[4] = { "NENHUM", "SCANLINES", "CRT SUAVE", "QUENTE" };
-#define N_OPC (3 + (vu1_ready() != 0))
+static const char *const filtro_nome[N_FILTRO] = { "NENHUM", "SCANLINES", "CRT SUAVE", "QUENTE", "CONTRASTE", "VIVIDO", "FRIO", "CINEMA" };
+enum { OP_FILTRO, OP_BRILHO, OP_MUSICA, OP_EFEITOS, OP_VOZES, OP_SENS, OP_INVERTER, OP_FPS, N_OPC };
+static const char *const op_nome[N_OPC] = { "FILTRO DE IMAGEM", "BRILHO", "VOLUME DA MÚSICA", "VOLUME DOS EFEITOS",
+                                            "VOLUME DAS VOZES", "SENSIBILIDADE DA CÂMERA", "INVERTER EIXO", "MOSTRAR FPS" };
 static int pm_row, pm_dentro, op_row, salvar_em;         /* linha; dentro das opcoes; opcao; quadros ate gravar */
 static float pm_y, pm_pag_t;
 static char pm_msg[64];
@@ -588,13 +590,47 @@ static void open_pause(void)
     pm_y = pm_msg_t = 0.0f; pm_pag_t = 1.0f; tela_t = 0.0f;
 }
 
+static int op_gira(int v, int min, int max, int d) { int n = max - min + 1; return min + (v - min + n + d) % n; }
 static void opcao_muda(int d)
 {
     switch (op_row) {
-    case 0: filtro = (filtro + 4 + d) % 4; break;
-    case 1: cam_mode ^= 1; break;
-    case 2: show_perf ^= 1; break;
-    default: vu1_set_enabled(!vu1_enabled()); break;
+    case OP_FILTRO: filtro = op_gira(filtro, 0, N_FILTRO - 1, d); break;
+    case OP_BRILHO: opt_brilho = op_gira(opt_brilho, 0, 10, d); break;
+    case OP_MUSICA: opt_musica = op_gira(opt_musica, 0, 10, d); break;
+    case OP_EFEITOS: opt_efeitos = op_gira(opt_efeitos, 0, 10, d); break;
+    case OP_VOZES: opt_vozes = op_gira(opt_vozes, 0, 10, d); break;
+    case OP_SENS: opt_sens = op_gira(opt_sens, 1, 10, d); break;
+    case OP_INVERTER: opt_inverter ^= 1; break;
+    default: show_perf ^= 1; break;
+    }
+    opcoes_aplica();                                     /* volume vale na hora, ouvindo a musica do titulo */
+}
+static const char *op_valor(int i, char *b)
+{
+    switch (i) {
+    case OP_FILTRO: return filtro_nome[filtro];
+    case OP_BRILHO: sprintf(b, "%d", opt_brilho); break;
+    case OP_MUSICA: sprintf(b, "%d", opt_musica); break;
+    case OP_EFEITOS: sprintf(b, "%d", opt_efeitos); break;
+    case OP_VOZES: sprintf(b, "%d", opt_vozes); break;
+    case OP_SENS: sprintf(b, "%d", opt_sens); break;
+    case OP_INVERTER: return opt_inverter ? "SIM" : "NÃO";
+    default: return show_perf ? "SIM" : "NÃO";
+    }
+    return b;
+}
+/* as linhas das opcoes, na pausa (x = 560) e no titulo (centradas): mesma lista */
+static void opcoes_linhas(float x, float y0, float dy, float larg, int dentro)
+{
+    int i;
+    for (i = 0; i < N_OPC; i++) {
+        float y = y0 + dy * (float)i;
+        int sel = dentro && i == op_row;
+        char b[16];
+        if (sel) linha_sel(x - 12, y, larg, dy - 8.0f);
+        ui_texto(x + 16, y, 26, op_nome[i], sel ? UC_BRANCO : C_MEIA, 0, 0.05f);
+        ui_texto(x + larg - 118, y, 26, op_valor(i, b), sel ? UC_OURO : UC_TINTA, 1, 0.05f);
+        if (sel) { ui_texto(x + larg - 218, y, 30, "‹", UC_OURO2, 1, 0); ui_texto(x + larg - 18, y, 30, "›", UC_OURO2, 1, 0); }
     }
 }
 
@@ -611,10 +647,10 @@ static void update_pause(const Input *in, unsigned pressed, float dt)
         }
         return;
     }
-    if (pressed & BTN_START) { state = ST_PLAY; return; }
+    if (pressed & BTN_START) { if (pm_dentro) opcoes_grava(); state = ST_PLAY; return; }
     if (pressed & BTN_TRIANGLE) show_perf ^= 1;
     if (pm_dentro) {
-        if (pressed & BTN_CIRCLE) { pm_dentro = 0; return; }
+        if (pressed & BTN_CIRCLE) { pm_dentro = 0; opcoes_grava(); return; }
         if (v) op_row = (op_row + N_OPC + v) % N_OPC;
         if (lado || (pressed & BTN_CROSS)) opcao_muda(lado ? lado : 1);
         return;
@@ -726,16 +762,16 @@ static void pag_missoes(void)
 
 static void pag_controles(void)
 {
-    static const char *const l[15][2] = {
+    static const char *const l[14][2] = {
         { "R1", "Atacar; segure: golpe forte" }, { "L1", "Defender; na hora certa, apara" }, { "L1 + R1", "Empurrar" },
         { "R2", "Arco: segure, mire e solte" }, { "L2", "Bola de fogo" }, { "L", "Andar, trotar, correr e disparar" },
         { "X", "Pulinho para trás; falar, abrir" }, { "L + X", "Rolar para onde empurrar" }, { "T", "Pular" }, { "Q", "Sacar ou guardar a arma" },
-        { "O", "Equipamentos" }, { "D", "Atalhos" }, { "SELECT", "Mapa e viagem rápida" }, { "R3", "Travar a mira" }, { "L3", "Aproximar a câmera" },
+        { "O", "Equipamentos" }, { "D", "Atalhos" }, { "SELECT", "Mapa e viagem rápida" }, { "R3", "Travar a mira" },
     };
     int i;
     ui_texto(560, 122, 32, "CONTROLES", UC_TINTA, 0, 0.07f);
     divisa(158);
-    for (i = 0; i < 15; i++) {
+    for (i = 0; i < 14; i++) {
         float y = 194.0f + 35.5f * (float)i, x = 560.0f;
         const char *p = l[i][0], *q;
         for (;;) {                                       /* "L1 + R1": um botao de cada vez */
@@ -755,19 +791,9 @@ static void pag_controles(void)
 
 static void pag_opcoes(void)
 {
-    static const char *const nome[4] = { "FILTRO DE IMAGEM", "CÂMERA", "MOSTRAR FPS", "DESENHO PELA VU1" };
-    int i;
     ui_texto(560, 122, 32, "OPÇÕES", UC_TINTA, 0, 0.07f);
     divisa(158);
-    for (i = 0; i < N_OPC; i++) {
-        float y = 222.0f + 62.0f * (float)i;
-        int sel = pm_dentro && i == op_row;
-        const char *v = i == 0 ? filtro_nome[filtro] : i == 1 ? (cam_mode ? "AFASTADA" : "NO OMBRO") : (i == 2 ? show_perf : vu1_enabled()) ? "SIM" : "NÃO";
-        if (sel) linha_sel(548, y, 660, 54);
-        ui_texto(576, y, 27, nome[i], sel ? UC_BRANCO : C_MEIA, 0, 0.06f);
-        ui_texto(1070, y, 27, v, sel ? UC_OURO : UC_TINTA, 1, 0.06f);
-        if (sel) { ui_texto(950, y, 31, "‹", UC_OURO2, 1, 0); ui_texto(1190, y, 31, "›", UC_OURO2, 1, 0); }
-    }
+    opcoes_linhas(560, 208, 58, 660, pm_dentro);
 }
 
 static void draw_pause(void)
@@ -890,24 +916,25 @@ static void draw_shop(void)
 }
 
 /* ---------- titulo, morte e fim ---------- */
-static int titulo_row;
+static int titulo_row, titulo_opcoes;                    /* opcoes abertas ja no titulo */
 
 static void draw_title(void)
 {
-    int i, n = save_exists ? 2 : 1;
+    int i, n = save_exists ? 3 : 2;
     ui_modo(suave(tela_t / 0.8f), 0, 0);
     ui_grad(0, 0, 1280, 430, cor(6, 9, 14, 150), cor(6, 9, 14, 150), cor(6, 9, 14, 40), cor(6, 9, 14, 40));
     ui_grad(0, 430, 1280, 466, cor(6, 9, 14, 40), cor(6, 9, 14, 40), cor(6, 9, 14, 190), cor(6, 9, 14, 190));
+    if (!titulo_opcoes) {                                /* com as opcoes abertas, so o painel */
     emblema(640, 168, 74, UC_TINTA);
     ui_texto(640, 292, 74, "LENDAS DO NORTE", UC_TINTA, 1, 0.20f);
     ui_fio(340, 346, 600, cor_a(UC_TINTA, 0.8f), 0.4f, 0.6f);
     ui_losango(640, 346, 6, UC_OURO2);
     ui_texto(640, 384, 24, "UMA AVENTURA PARA PLAYSTATION 2", C_MEIA, 1, 0.22f);
     for (i = 0; i < n; i++) {
-        static const char *const t[2] = { "CONTINUAR", "NOVO JOGO" };
-        const char *s = save_exists ? t[i] : t[1];
-        float y = 640.0f + 62.0f * (float)i, w;
-        int sel = i == titulo_row || n == 1;
+        static const char *const t[3] = { "CONTINUAR", "NOVO JOGO", "OPÇÕES" };
+        const char *s = save_exists ? t[i] : t[i + 1];
+        float y = 596.0f + 60.0f * (float)i, w;
+        int sel = i == titulo_row && !titulo_opcoes;
         w = ui_largura(sel ? 37 : 32, s, 0.12f);
         if (sel) {
             ui_faixa(640 - w * 0.5f - 130, y - 27, w + 260, 54, cor_a(UC_TINTA, 0.15f), 0.4f, 0.6f);
@@ -915,10 +942,18 @@ static void draw_title(void)
         }
         ui_texto(640, y, sel ? 37 : 32, s, sel ? UC_BRANCO : C_FRACA, 1, 0.12f);
     }
-    {
-        static const char *const pe[] = { "X", "ESCOLHER", 0 }, *const p1[] = { "START", "COMEÇAR", 0 };
-        const char *const *p = save_exists ? pe : p1;
-        ui_ajuda(640.0f - (save_exists ? 74.0f : 92.0f), 838, 0, p);
+    }
+    if (titulo_opcoes) {                                 /* painel das opcoes sobre o titulo */
+        static const char *const po[] = { "D", "ESCOLHER E MUDAR", "O", "VOLTAR", 0 };
+        ui_grad(240, 120, 800, 656, cor(8, 11, 16, 216), cor(8, 11, 16, 216), cor(8, 11, 16, 232), cor(8, 11, 16, 232));
+        ui_texto(640, 172, 34, "OPÇÕES", UC_TINTA, 1, 0.14f);
+        ui_fio(440, 204, 400, cor_a(UC_TINTA, 0.7f), 0.4f, 0.6f);
+        ui_losango(640, 204, 5, UC_OURO2);
+        opcoes_linhas(310, 252, 56, 660, 1);
+        ui_ajuda(640.0f - 150.0f, 724, 0, po);
+    } else {
+        static const char *const pe[] = { "X", "ESCOLHER", 0 };
+        ui_ajuda(640.0f - 74.0f, 838, 0, pe);
     }
     ui_modo(1, 0, 0);
 }

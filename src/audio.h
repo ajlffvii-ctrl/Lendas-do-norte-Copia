@@ -12,8 +12,8 @@ void audio_sfx(int id, int vol, int pan);
 void audio_voice(int id);
 /* troca a musica (MUS_*, ou MUS_NENHUMA para silencio) com transicao suave; repetir a mesma nao faz nada */
 void audio_music(int mus);
-/* volume geral da musica 0..100 */
-void audio_music_volume(int vol);
+/* volumes das opcoes, 0..100: musica (streaming), efeitos (SPU2) e vozes de dialogo (misturadas) */
+void audio_volumes(int musica, int efeitos, int vozes);
 /* uma vez por quadro: entrega a musica ao audsrv e le um pedaco do disco */
 void audio_update(void);
 /* linha de estado para a tela de desempenho */

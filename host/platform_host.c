@@ -454,26 +454,27 @@ static void ui_tri(int cam, const UiV *a, const UiV *b, const UiV *c)
             for (k = 0; k < 3; k++) w[k] /= area;
             col[0] = w[0] * a->r + w[1] * b->r + w[2] * c->r; col[1] = w[0] * a->g + w[1] * b->g + w[2] * c->g;
             col[2] = w[0] * a->b + w[1] * b->b + w[2] * c->b; col[3] = w[0] * a->a + w[1] * b->a + w[2] * c->a;
-            if (cam != UI_FORMA && cam != UI_TOPO) {
+            if (cam != UI_FORMA && cam != UI_TOPO && cam != UI_GANHO) {
                 ui_ponto(cam, w[0] * a->u + w[1] * b->u + w[2] * c->u, w[0] * a->v + w[1] * b->v + w[2] * c->v, t);
                 for (k = 0; k < 4; k++) col[k] = col[k] * t[k] / 128.0f;
             }
             al = col[3] / 128.0f; if (al > 1.0f) al = 1.0f;
             for (k = 0; k < 3; k++) {
                 float o = (float)fb[y][x][k];
-                o += ((col[k] > 255.0f ? 255.0f : col[k]) - o) * al;
-                fb[y][x][k] = (unsigned char)(o + 0.5f);
+                if (cam == UI_GANHO) o *= col[0] > 0.0f ? 1.0f + al : 1.0f - al;   /* como o ALPHA do GS */
+                else o += ((col[k] > 255.0f ? 255.0f : col[k]) - o) * al;
+                fb[y][x][k] = (unsigned char)((o > 255.0f ? 255.0f : o < 0.0f ? 0.0f : o) + 0.5f);
             }
         }
 }
 
 static void ui_flush(void)
 {
-    static const unsigned char grupo[6] = { 0, 1, 1, 2, 2, 3 };
+    static const unsigned char grupo[7] = { 0, 1, 1, 2, 2, 3, 4 };
     int g, i;
     if (nui > host_ui_max) { host_ui_max = nui; if (getenv("UISTAT")) fprintf(stderr, "UI %d de %d no quadro %d\n", nui, MAX_UI, host_frame); }
     if (nodraw < 0) nodraw = getenv("NODRAW") != 0;
-    for (g = 0; g < 4 && !nodraw; g++)
+    for (g = 0; g < 5 && !nodraw; g++)
         for (i = 0; i < nui; i++) {
             const UiQ *q = &uiq[i];
             if (grupo[q->cam] != g) continue;
