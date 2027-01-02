@@ -238,7 +238,8 @@ def main():
         blobs.append((name, data))
     grava(root, proprios(blobs, adpenc, tmp))
     # ATENCAO: os gritos M_ATAQUE*/M_FORTE/M_DOR*/M_MORTE atuais do SONS.PAK sao a
-    # voz aprovada da heroina (grave e quente), nao o pacote female-rpg antigo.
+    # voz aprovada da heroina (grave e quente), regravados projetados (grito de
+    # verdade, nao sussurro), nao o pacote female-rpg antigo.
     # Rodar isto com as fontes antigas sobrescreve os oito com os gritos velhos.
     # ATENCAO: as trilhas atuais de assets/som/musica/ sao composicoes proprias
     # (instrumentos reais VSCO 2 CE CC0 + coro epic-choir CC BY, ver README).
